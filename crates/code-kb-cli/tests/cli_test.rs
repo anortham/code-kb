@@ -561,14 +561,13 @@ fn cli_path_filters_reject_paths_outside_the_selected_project() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("outside workspace root"), "{stderr}");
-    assert!(
-        stderr.contains(&root.path().display().to_string()),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(&other.path().display().to_string()),
-        "{stderr}"
-    );
+    for path in [root.path(), other.path()] {
+        let canonical = code_kb_core::Workspace::new(path.to_path_buf()).canonical_root;
+        assert!(
+            stderr.contains(&canonical.display().to_string()),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -577,6 +576,7 @@ fn cli_rejects_nested_project_paths_before_creating_an_index() {
     let nested = root.path().join("child");
     std::fs::create_dir(root.path().join(".git")).unwrap();
     std::fs::create_dir_all(nested.join(".git")).unwrap();
+    let nested = code_kb_core::Workspace::new(nested).canonical_root;
     for args in [
         ["lookup", "Widget", "--path", "child"],
         ["body", "Widget", "--file", "child/lib.rs"],
