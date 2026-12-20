@@ -79,5 +79,7 @@ jobs:
           fi
           echo "$PWD/.tools" >> "$GITHUB_PATH"
       - name: Run Tests
+        env:
+          RUST_TEST_THREADS: "2"
         run: cargo test --workspace --locked
 

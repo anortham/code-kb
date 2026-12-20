@@ -561,13 +561,16 @@ fn cli_path_filters_reject_paths_outside_the_selected_project() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("outside workspace root"), "{stderr}");
-    for path in [root.path(), other.path()] {
-        let canonical = code_kb_core::Workspace::new(path.to_path_buf()).canonical_root;
-        assert!(
-            stderr.contains(&canonical.display().to_string()),
-            "{stderr}"
-        );
-    }
+    let canonical_root = code_kb_core::Workspace::new(root.path().to_path_buf()).canonical_root;
+    let supplied_path = code_kb_core::workspace::normalize_path(other.path());
+    assert!(
+        stderr.contains(&canonical_root.display().to_string()),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&supplied_path.display().to_string()),
+        "{stderr}"
+    );
 }
 
 #[test]
