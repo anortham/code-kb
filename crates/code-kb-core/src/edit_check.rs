@@ -485,12 +485,13 @@ impl PendingCheck {
             }
             match lister.list(&candidate) {
                 Ok(listed) => {
-                    found
-                        .paths
-                        .extend(listed.tests.iter().map(|test| test.path.clone()));
-                    found.direct.push(listed.tests);
                     found.paths.push(candidate.path.clone());
-                    found.add_walk(listed.walked);
+                    found.add_change(
+                        listed.preferred_tests,
+                        listed.tests,
+                        listed.preferred_walked,
+                        listed.walked,
+                    );
                     check.changes.push(ShapeChange {
                         kind: candidate.kind,
                         display: candidate.display,
@@ -536,9 +537,8 @@ struct WalkedTests {
 /// reaches from the callers of its sites, and what kept the walk from finding them all.
 #[derive(Default)]
 struct FoundTests {
-    /// The tests that call each change, one list per change.
-    direct: Vec<Vec<CallingTest>>,
-    walked: Vec<CallingTest>,
+    /// The direct and walked test commands reaching each change, in changed-symbol order.
+    per_change: Vec<Vec<CallingTest>>,
     paths: Vec<String>,
     seeds_cut: Vec<(usize, usize)>,
     ceiling: bool,
@@ -562,8 +562,27 @@ fn in_turns(per_change: Vec<Vec<CallingTest>>) -> Vec<CallingTest> {
 }
 
 impl FoundTests {
-    fn add_walk(&mut self, walked: WalkedTests) {
-        self.walked.extend(walked.tests);
+    fn add_change(
+        &mut self,
+        preferred: Vec<CallingTest>,
+        direct: Vec<CallingTest>,
+        mut preferred_walked: WalkedTests,
+        mut walked: WalkedTests,
+    ) {
+        self.paths
+            .extend(preferred.iter().map(|test| test.path.clone()));
+        self.paths
+            .extend(direct.iter().map(|test| test.path.clone()));
+        let mut tests = preferred;
+        tests.append(&mut preferred_walked.tests);
+        tests.extend(direct);
+        tests.append(&mut walked.tests);
+        self.per_change.push(tests);
+        self.add_walked(preferred_walked);
+        self.add_walked(walked);
+    }
+
+    fn add_walked(&mut self, walked: WalkedTests) {
         self.paths.extend(walked.paths);
         self.seeds_cut.extend(walked.seeds_cut);
         self.failures.extend(walked.failure);
@@ -579,7 +598,7 @@ impl FoundTests {
     fn fill(self, root: &Path, check: &mut EditCheck) {
         let mut seen = HashSet::new();
         let mut places = HashSet::new();
-        for test in in_turns(self.direct).into_iter().chain(self.walked) {
+        for test in in_turns(self.per_change) {
             match &test.command {
                 Some(command) => {
                     if seen.insert(command.clone()) && check.tests.len() < MAX_TESTS {
@@ -2384,8 +2403,17 @@ impl Placed {
 
 struct Listed {
     placed: Placed,
+    preferred_tests: Vec<CallingTest>,
     tests: Vec<CallingTest>,
+    preferred_walked: WalkedTests,
     walked: WalkedTests,
+}
+
+struct MemberReadImpact {
+    placed: Placed,
+    tests: Vec<CallingTest>,
+    callers: Vec<String>,
+    seeds_cut: Option<(usize, usize)>,
 }
 
 enum RequiredArguments {
@@ -2499,7 +2527,9 @@ impl<'a> SiteLister<'a> {
         };
         let report =
             reference_report_for_edit(self.conn, self.root, &candidate.subject, condition)?;
-        let mut direct_member_tests: Vec<CallingTest> = Vec::new();
+        let mut preferred_tests = Vec::new();
+        let mut preferred_callers = Vec::new();
+        let mut preferred_seeds_cut = None;
         let placed = match &candidate.what {
             What::Parameters {
                 required_parameters,
@@ -2577,21 +2607,35 @@ impl<'a> SiteLister<'a> {
                 placed
             }
             What::Fields(change) => {
-                let (placed, mut member_tests) =
-                    self.constructions(&report, &candidate.subject, change)?;
-                direct_member_tests.append(&mut member_tests);
-                placed
+                let mut impact = self.constructions(&report, &candidate.subject, change)?;
+                preferred_tests.append(&mut impact.tests);
+                preferred_callers = impact.callers;
+                preferred_seeds_cut = impact.seeds_cut;
+                impact.placed
             }
             What::Variants { added, removed } => {
                 self.variant_uses(&report, &candidate.subject, added, removed)?
             }
         };
-        let mut tests = report.tests.clone();
-        for test in direct_member_tests {
-            if !tests.iter().any(|known| known.symbol_id == test.symbol_id) {
-                tests.push(test);
-            }
-        }
+        let tests = report.tests.clone();
+        let preferred_walked = if self.walk_tests && !preferred_callers.is_empty() {
+            self.walked_tests_from_callers(
+                &preferred_callers
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                preferred_seeds_cut,
+            )
+            .unwrap_or_else(|error| WalkedTests {
+                failure: Some(format!(
+                    "the walk from direct field readers of `{}` failed: {error}",
+                    candidate.display
+                )),
+                ..WalkedTests::default()
+            })
+        } else {
+            WalkedTests::default()
+        };
         let walked = if self.walk_tests {
             self.walked_tests(&report)
                 .unwrap_or_else(|error| WalkedTests {
@@ -2606,7 +2650,9 @@ impl<'a> SiteLister<'a> {
         };
         Ok(Listed {
             placed,
+            preferred_tests,
             tests,
+            preferred_walked,
             walked,
         })
     }
@@ -2618,9 +2664,17 @@ impl<'a> SiteLister<'a> {
         if callers.is_empty() {
             return Ok(WalkedTests::default());
         }
+        self.walked_tests_from_callers(&callers, seeds_cut)
+    }
+
+    fn walked_tests_from_callers(
+        &self,
+        callers: &[&str],
+        seeds_cut: Option<(usize, usize)>,
+    ) -> Result<WalkedTests, EditCheckError> {
         let walk = compute_blast_radius_from_callers(
             self.conn,
-            &callers,
+            callers,
             MAX_BLAST_DEPTH - 1,
             MAX_RESULT_LIMIT,
         )?;
@@ -3582,9 +3636,12 @@ impl<'a> SiteLister<'a> {
         &mut self,
         subject: &Symbol,
         change: &FieldChange,
-    ) -> Result<(Placed, Vec<CallingTest>), EditCheckError> {
+    ) -> Result<MemberReadImpact, EditCheckError> {
         let mut placed = Placed::default();
         let mut tests: Vec<CallingTest> = Vec::new();
+        let mut callers = Vec::new();
+        let mut seen_callers = HashSet::new();
+        let mut caller_count = 0;
         for name in &change.removed {
             let report = reference_report_for_removed_member(self.conn, self.root, subject, name)?;
             for test in &report.tests {
@@ -3603,9 +3660,26 @@ impl<'a> SiteLister<'a> {
                 }
                 let reached = self.touches(&labeled.site.path, first, last);
                 placed.add(labeled.label, reached, edit_site(labeled, first, None));
+                let caller = labeled.site.from_symbol_id.as_str();
+                if matches!(labeled.label, SiteLabel::Proven | SiteLabel::Likely)
+                    && !caller.is_empty()
+                    && caller != report.target.symbol_id
+                    && seen_callers.insert(caller.to_owned())
+                {
+                    caller_count += 1;
+                    if callers.len() < MAX_WALK_SEEDS {
+                        callers.push(caller.to_owned());
+                    }
+                }
             }
         }
-        Ok((placed, tests))
+        let seeds_cut = (caller_count > MAX_WALK_SEEDS).then_some((MAX_WALK_SEEDS, caller_count));
+        Ok(MemberReadImpact {
+            placed,
+            tests,
+            callers,
+            seeds_cut,
+        })
     }
 
     fn dynamic_member_write(&mut self, language: &str, labeled: &LabeledSite, name: &str) -> bool {
@@ -3768,7 +3842,7 @@ impl<'a> SiteLister<'a> {
         report: &ReferenceReport,
         subject: &Symbol,
         change: &FieldChange,
-    ) -> Result<(Placed, Vec<CallingTest>), EditCheckError> {
+    ) -> Result<MemberReadImpact, EditCheckError> {
         let rust_struct = subject.language == "rust" && subject.kind == "struct";
         let mut rows: Vec<ConstructionSite> = report.constructions.clone();
         if rust_struct {
@@ -3781,7 +3855,7 @@ impl<'a> SiteLister<'a> {
                 }
             }
         }
-        let (mut placed, tests) = self.removed_member_reads(subject, change)?;
+        let mut impact = self.removed_member_reads(subject, change)?;
         let _ = self.source(&subject.path);
         for construction in &rows {
             let site = report
@@ -3831,7 +3905,7 @@ impl<'a> SiteLister<'a> {
                 construction_line,
             )? {
                 if uncertain_alias {
-                    placed.unresolved += usize::from(!self.touches(
+                    impact.placed.unresolved += usize::from(!self.touches(
                         &construction.path,
                         construction.line,
                         construction.line,
@@ -3851,7 +3925,7 @@ impl<'a> SiteLister<'a> {
                     )
                 })
                 .unwrap_or_default();
-            placed.add(
+            impact.placed.add(
                 site.map_or(SiteLabel::Likely, |site| site.label),
                 reached,
                 EditSite {
@@ -3864,10 +3938,10 @@ impl<'a> SiteLister<'a> {
             );
         }
         if rust_struct {
-            self.self_literals(subject, change, &rows, &mut placed)?;
+            self.self_literals(subject, change, &rows, &mut impact.placed)?;
         }
-        placed.deduplicate();
-        Ok((placed, tests))
+        impact.placed.deduplicate();
+        Ok(impact)
     }
 
     /// The `Self { … }` literals and patterns in the methods of a Rust struct, which no

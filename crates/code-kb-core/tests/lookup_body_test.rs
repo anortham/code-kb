@@ -1,7 +1,7 @@
 use code_kb_core::{
     OUTPUT_BUDGET_CHARS, SymbolLookup, Workspace, find_julie_extract_binary, format_symbol_bodies,
     get_symbol_body_op, lookup_symbols_with_body_op, open_read_only, render_symbol_lookup,
-    safe_tempdir, scan_workspace,
+    safe_tempdir, scan_workspace, search_symbols_scoped,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -145,6 +145,33 @@ fn a_lookup_of_one_definition_with_imports_folds_the_imports_and_prints_the_body
     assert_eq!(
         found.body.as_deref(),
         Some("def helper(x):\n    return x + 1")
+    );
+}
+
+#[test]
+fn exact_import_lookup_hides_prefix_imports_but_prefix_discovery_keeps_them() {
+    let repo = scanned_repo(&[(
+        "pkg/app.py",
+        "from flask import Flask, FlaskClient, FlaskCliRunner\n",
+    )]);
+    let conn = open_read_only(&repo.db).unwrap();
+
+    let exact = search_symbols_scoped(&conn, "Flask", Some("import"), None, false, 20).unwrap();
+    let prefixes = search_symbols_scoped(&conn, "FlaskC", Some("import"), None, false, 20).unwrap();
+
+    assert_eq!(
+        exact
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Flask"]
+    );
+    assert_eq!(
+        prefixes
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>(),
+        ["FlaskClient", "FlaskCliRunner"]
     );
 }
 

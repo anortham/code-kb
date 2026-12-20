@@ -1,6 +1,7 @@
 use code_kb_core::{
-    ContextSlice,
+    ContextSlice, blast_radius_op,
     db::open_read_only,
+    find_references_for_symbol,
     formatters::format_context_slices,
     ops::{SymbolSelector, get_context_slice_selected_op},
     queries::get_symbol_by_name,
@@ -173,5 +174,263 @@ fn a_context_leaves_out_a_return_type_that_its_signature_spells_and_types_each_c
             .any(|callee| callee.contains("fn new() -> Self; Returns: `Builder` (src/lib.rs:6)")),
         "{:#?}",
         slice.callee_signatures
+    );
+}
+
+#[test]
+fn context_supplements_direct_tests_with_the_existing_two_step_walk() {
+    let mut files = PYTHON_PACKAGE.to_vec();
+    files.push((
+        "tests/test_service.py",
+        "from app.service import handle\n\ndef test_service():\n    assert handle(' a ') == 'a'\n",
+    ));
+    let slice = context_of(&files, "src/app/util.py", "normalize");
+    assert_eq!(slice.tests[0].name, "test_normalize");
+    assert_eq!(slice.tests.len(), 2, "{:?}", slice.tests);
+    let indirect = &slice.tests[1];
+    assert_eq!(indirect.name, "test_service");
+    assert_eq!(
+        indirect.reason.as_deref(),
+        Some("indirect caller [depth 2]")
+    );
+    assert!(indirect.command.as_deref().unwrap().contains("pytest"));
+    assert!(format_context_slices(&[slice]).contains("(indirect caller [depth 2])"));
+}
+
+#[test]
+fn context_reuses_indirect_tests_across_rust_go_and_javascript() {
+    for (source, code, tests, suite, name) in [
+        (
+            "src/lib.rs",
+            "pub fn target() {}\npub fn invoke() { target(); }\n",
+            "tests/api.rs",
+            "use sample::invoke;\n#[test]\nfn test_api() { invoke(); }\n",
+            "target",
+        ),
+        (
+            "api.go",
+            "package sample\nfunc Target() {}\nfunc Invoke() { Target() }\n",
+            "api_test.go",
+            "package sample\nimport \"testing\"\nfunc TestApi(t *testing.T) { Invoke() }\n",
+            "Target",
+        ),
+        (
+            "api.js",
+            "export function target() {}\nexport function invoke() { target(); }\n",
+            "api.test.js",
+            "import { invoke } from './api.js';\ntest('api', () => { invoke(); });\n",
+            "target",
+        ),
+    ] {
+        let slice = context_of(&[(source, code), (tests, suite)], source, name);
+        assert!(
+            slice.tests.iter().any(|test| test.path == tests
+                && test
+                    .reason
+                    .as_deref()
+                    .is_some_and(|s| s.contains("depth 2"))),
+            "{source}: {:?}",
+            slice.tests
+        );
+    }
+}
+
+#[test]
+fn indirect_test_suggestions_never_displace_direct_context_tests() {
+    let mut files = PYTHON_PACKAGE.to_vec();
+    let suite = format!(
+        "from app.service import handle\n{}",
+        (0..18)
+            .map(|i| format!("\ndef test_case_{i}():\n    handle(' a ')\n"))
+            .collect::<String>()
+    );
+    files.push(("tests/test_service.py", &suite));
+    let slice = context_of(&files, "src/app/util.py", "normalize");
+    assert_eq!(
+        slice.tests.len(),
+        code_kb_core::formatters::CONTEXT_TESTS_SHOWN
+    );
+    assert_eq!(slice.tests[0].name, "test_normalize");
+    assert!(slice.tests[1..].iter().all(|test| test.reason.is_some()));
+}
+
+#[test]
+fn wsgi_error_handlers_get_labeled_test_client_suggestions_without_fake_call_edges() {
+    let (_temp, workspace, db) = scanned_repo(&[
+        (
+            "src/application.py",
+            r#"class WsgiApplication:
+    def errorhandler(self, error_type):
+        def register(handler):
+            return handler
+        return register
+
+    def test_client(self):
+        return self
+
+    def get(self, path):
+        return self({"PATH_INFO": path}, lambda status, headers: None)
+
+    def handle_user_exception(self, error):
+        return str(error)
+
+    def __call__(self, environ, start_response):
+        response = self.handle_user_exception(ValueError("request failed"))
+        start_response("500 Internal Server Error", [])
+        return [response.encode()]
+
+
+class NonWsgiApplication:
+    def errorhandler(self, error_type):
+        def register(handler):
+            return handler
+        return register
+
+    def test_client(self):
+        return self
+
+    def get(self, path):
+        return self(path)
+
+    def handle_user_exception(self, error):
+        return str(error)
+
+    def __call__(self, *args, **kwargs):
+        return self.handle_user_exception(ValueError("request failed"))
+"#,
+        ),
+        (
+            "tests/test_error_handler.py",
+            r#"from application import WsgiApplication
+
+def test_user_error_handler():
+    app = WsgiApplication()
+
+    @app.errorhandler(ValueError)
+    def handle_value_error(error):
+        return str(error)
+
+    app.test_client().get("/")
+"#,
+        ),
+        (
+            "tests/test_plain_request.py",
+            r#"from application import WsgiApplication
+
+def test_wsgi_request_without_error_registration():
+    app = WsgiApplication()
+    client = app.test_client()
+    client.get("/")
+"#,
+        ),
+        (
+            "tests/test_non_wsgi_error_handler.py",
+            r#"from application import NonWsgiApplication
+
+def test_non_wsgi_error_handler():
+    app = NonWsgiApplication()
+
+    @app.errorhandler(ValueError)
+    def handle_value_error(error):
+        return str(error)
+
+    client = app.test_client()
+    client.get("/")
+"#,
+        ),
+    ]);
+
+    let conn = open_read_only(&db).unwrap();
+    let positive = blast_radius_op(
+        &workspace,
+        &conn,
+        Some("WsgiApplication.handle_user_exception"),
+        Some("src/application.py"),
+        2,
+        20,
+    )
+    .unwrap();
+    assert_eq!(positive.likely_tests.len(), 1, "{positive:#?}");
+    assert_eq!(positive.likely_tests[0].name, "test_user_error_handler");
+    assert_eq!(positive.likely_tests[0].path, "tests/test_error_handler.py");
+    assert!(
+        positive.likely_tests[0]
+            .reason
+            .starts_with("heuristic: WSGI")
+    );
+    assert!(
+        positive
+            .impacted_symbols
+            .iter()
+            .any(|symbol| symbol.name == "__call__" && symbol.path == "src/application.py"),
+        "{positive:#?}"
+    );
+    assert!(
+        positive
+            .impacted_symbols
+            .iter()
+            .all(|symbol| !symbol.name.starts_with("test_")),
+        "{positive:#?}"
+    );
+
+    let target = get_symbol_by_name(
+        &conn,
+        "WsgiApplication.handle_user_exception",
+        Some("src/application.py"),
+    )
+    .unwrap()
+    .unwrap();
+    let context = get_context_slice_selected_op(
+        &workspace,
+        &db,
+        &conn,
+        &SymbolSelector::Id(target.symbol_id.clone()),
+        Some("src/application.py"),
+        false,
+    )
+    .unwrap();
+    assert!(context.tests.iter().any(|test| {
+        test.path == "tests/test_error_handler.py"
+            && test
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("heuristic: WSGI"))
+    }));
+    for answer in [
+        format_context_slices(&[context]),
+        code_kb_core::format_blast_radius(&positive),
+    ] {
+        assert!(answer.contains("Run the full test suite."), "{answer}");
+    }
+
+    let callers =
+        find_references_for_symbol(&conn, &target.name, "callers", 20, &target.symbol_id).unwrap();
+    assert!(
+        callers
+            .iter()
+            .any(|site| site.from_symbol_name == "__call__" && site.path == "src/application.py"),
+        "{callers:#?}"
+    );
+    assert!(
+        callers.iter().all(|site| !site.path.starts_with("tests/")),
+        "{callers:#?}"
+    );
+
+    let other = blast_radius_op(
+        &workspace,
+        &conn,
+        Some("NonWsgiApplication.handle_user_exception"),
+        Some("src/application.py"),
+        2,
+        20,
+    )
+    .unwrap();
+    assert!(
+        other
+            .likely_tests
+            .iter()
+            .all(|test| !test.reason.starts_with("heuristic: WSGI")
+                && test.path != "tests/test_non_wsgi_error_handler.py"),
+        "{other:#?}"
     );
 }

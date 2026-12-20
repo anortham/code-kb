@@ -83,6 +83,46 @@ The operation codes describe fixture assertions:
 - Erlang's exported function name occurs in both the export attribute and declaration. Its refresh changes both declaration-bearing occurrences while leaving the caller's old call in place so edit-check evidence remains meaningful.
 - `gosum` is an intentional no-symbol fixture. Its checksum is changed and rescanned; no symbol, body, or caller is expected.
 
+## How test suggestions are ordered
+
+The same ordering applies across languages. File impact puts direct uses before
+indirect callers, groups tests by path and source line within a depth, and keeps
+constructor-only groups last. An edit affecting multiple symbols takes one test
+from each change in turn. For a removed field, direct readers and tests
+reached through those readers take priority over tests that construct its owner. This keeps
+a large set of callers for one symbol from crowding out the other changes.
+
+Symbol context fills unused places in its ten-test display from the existing
+two-step impact walk. These rows include the reason and a run command when
+a compatible runner is configured. [Context fixtures](../crates/code-kb-core/tests/context_one_call_test.rs)
+exercise Python, Rust, Go and JavaScript. The [file impact fixtures](../crates/code-kb-core/tests/blast_radius_test.rs)
+include command objects used as values.
+
+### Python framework tests
+
+When the ordinary walk finds no test for an error or exception method, symbol
+impact and context check for an open end at the same class’s WSGI entry point
+(`__call__` with `environ` and `start_response`). Suggestions require an
+indexed error-handler registration and a test-client request in the same test.
+The test file must contain the class or import its name or a same-named module.
+This can miss aliases, shared fixtures, custom client names and other frameworks.
+These are heuristic suggestions. The index cannot confirm runtime dispatch, so
+the caller counts stay unchanged and the answer still recommends the full suite.
+
+### Python module initialization
+
+At depth three, file impact can follow a call in a Python `__init__` method
+through a module-level instance to a test that imports and reads that instance.
+The constructor calls must be proven. A name-only match cannot add a test.
+The [file impact regression](../crates/code-kb-core/tests/blast_radius_test.rs)
+also checks a different module exporting the same name and the depth-two hint.
+
+This check covers explicit imports from Python source modules. Package
+re-exports, dynamically loaded modules and aliases can be missed. It uses up
+to 500 ms of the time remaining after the file's direct reports. It checks up
+to 12 constructors, 256 construction sites per owner and 24 module objects.
+An early stop sets `module_tests_incomplete` and warns in the text answer.
+
 ## Julie 3.13 .NET coverage
 
 [Julie 3.13.0](https://github.com/anortham/julie-extractors/releases/tag/v3.13.0)

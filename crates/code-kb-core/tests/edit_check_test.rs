@@ -1205,6 +1205,48 @@ fn the_tests_that_reach_a_reader_of_a_removed_field_are_named() {
 }
 
 #[test]
+fn tests_through_a_removed_field_reader_precede_constructor_tests_of_its_owner() {
+    let constructor_tests: String = (0..55)
+        .map(|index| format!("def test_construct_{index}():\n    assert App()\n\n\n"))
+        .collect();
+    let reader_tests: String = (0..5)
+        .map(|index| {
+            format!(
+                "def test_cli_runner_{index}():\n    app = App()\n    assert app.cli_runner() is not None\n\n\n"
+            )
+        })
+        .collect();
+    let repo = committed_repo(&[
+        ("pytest.ini", "[pytest]\n"),
+        (
+            "app.py",
+            "class App:\n    runner_class = object\n\n    def cli_runner(self):\n        return self.runner_class()\n",
+        ),
+        (
+            "tests/test_app.py",
+            &format!("from app import App\n\n\n{constructor_tests}{reader_tests}"),
+        ),
+    ]);
+    write(
+        &repo.root,
+        "app.py",
+        "class App:\n    def cli_runner(self):\n        return self.runner_class()\n",
+    );
+    let check = run_check(&repo, None);
+
+    assert_eq!(check.tests_found, 60);
+    assert_eq!(check.tests.len(), 50);
+    for index in 0..5 {
+        assert!(
+            check.tests[index].ends_with(&format!("tests/test_app.py::test_cli_runner_{index}")),
+            "tests={:?}; changes={:?}",
+            check.tests,
+            check.changes
+        );
+    }
+}
+
+#[test]
 fn a_caller_that_no_indexed_call_reaches_names_the_broader_scope_instead_of_tests() {
     let repo = committed_repo(&[
         ("pytest.ini", "[pytest]\n"),
@@ -1385,6 +1427,49 @@ fn only_the_thirty_symbols_with_the_most_uses_are_checked_and_the_cut_is_stated(
     assert_has(
         &format_edit_check(&check),
         "Cut: Checked 30 of 32 changed symbols",
+    );
+}
+
+#[test]
+fn a_short_walk_from_a_second_change_is_kept_before_the_first_changes_direct_test_overflow() {
+    let alpha_tests: String = (0..55)
+        .map(|i| format!("def test_alpha_{i}():\n    assert alpha(1)\n\n\n"))
+        .collect();
+    let repo = committed_repo(&[
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        ),
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/ops.py",
+            "def alpha(value):\n    return value\n\n\ndef beta(value):\n    return value\n\n\ndef use_beta():\n    return beta(1)\n",
+        ),
+        (
+            "tests/test_alpha.py",
+            &format!("from pkg.ops import alpha\n\n\n{alpha_tests}"),
+        ),
+        (
+            "tests/test_beta.py",
+            "from pkg.ops import use_beta\n\n\ndef test_beta():\n    assert use_beta() == 1\n",
+        ),
+    ]);
+    write(
+        &repo.root,
+        "pkg/ops.py",
+        "def alpha(value, required):\n    return value\n\n\ndef beta(value, required):\n    return value\n\n\ndef use_beta():\n    return beta(1)\n",
+    );
+    let check = run_check(&repo, None);
+
+    assert_eq!(check.tests.len(), 50);
+    assert_eq!(check.tests_found, 56);
+    assert!(
+        check
+            .tests
+            .iter()
+            .any(|command| command.ends_with("tests/test_beta.py::test_beta")),
+        "{:?}",
+        check.tests
     );
 }
 

@@ -933,6 +933,14 @@ pub fn search_symbols_scoped(
             .into_iter()
             .filter(|s| !inherited.contains(&s.symbol_id))
             .collect();
+        if kind_val == Some("import")
+            && kept
+                .iter()
+                .any(|symbol| symbol.kind == "import" && symbol.name == query)
+        {
+            kept.retain(|symbol| symbol.kind == "import" && symbol.name == query);
+            return Ok(kept.into_iter().take(limit).collect());
+        }
         let has_definition = kept.iter().any(|s| s.kind != "import");
         let mut counted = 0;
         let past_limit = kept.iter().position(|s| {
@@ -2217,23 +2225,26 @@ pub fn fts_search_symbols_explained(
         rerank_us += started.elapsed().as_micros();
     }
     let query_words = rerank_words(query);
-    if query_words.iter().any(|word| !is_digit_word(word)) {
+    let has_non_digit_term = query_words.iter().any(|word| !is_digit_word(word));
+    if has_non_digit_term {
         ranked.retain(|(_, breakdown)| holds_a_query_word(breakdown));
     }
     let unique_query_terms: HashSet<String> = query_words.into_iter().collect();
-    let min_multi_term_results = ((limit * 3).div_ceil(4)).max(15).min(limit);
-    let multi_term_results = ranked
-        .iter()
-        .filter(|(_, breakdown)| covered_query_term_count(&breakdown.terms) >= 2)
-        .count();
-    if unique_query_terms.len() > 1 && multi_term_results >= min_multi_term_results {
-        let mut strong_results_seen = 0;
+    if kind_filter.is_none()
+        && path_filter.is_none()
+        && has_non_digit_term
+        && unique_query_terms.len() > 1
+    {
+        let mut stronger_results_seen = 0;
         ranked.retain(|(_, breakdown)| {
             if covered_query_term_count(&breakdown.terms) >= 2 {
-                strong_results_seen += 1;
+                stronger_results_seen += usize::from(breakdown.documentation == 0.0);
                 true
             } else {
-                strong_results_seen < min_multi_term_results || has_distinctive_name_term(breakdown)
+                stronger_results_seen < 3
+                    || breakdown.name_tier == "whole"
+                    || has_name_and_path_credit(breakdown)
+                    || has_distinctive_name_term(breakdown)
             }
         });
     }
@@ -2477,6 +2488,18 @@ fn has_distinctive_name_term(explain: &SearchExplain) -> bool {
                 && *credit >= 2.0
                 && *weight >= mean_weight * DISTINCTIVE_NAME_IDF_FACTOR
         })
+}
+
+fn has_name_and_path_credit(explain: &SearchExplain) -> bool {
+    let mut name = false;
+    let mut path = false;
+    for (_, field, credit) in &explain.terms {
+        if *credit > 0.0 {
+            name |= field == "name";
+            path |= field == "path";
+        }
+    }
+    name && path
 }
 
 fn term_score(terms: &[(String, String, f64)], weights: &[f64]) -> f64 {
@@ -9055,7 +9078,7 @@ pub(crate) fn compute_blast_radius_for_files(
     max_depth: usize,
     limit: usize,
     include_low_signal: bool,
-    report_tests: &[TestTarget],
+    report_tests: &[(usize, TestTarget)],
 ) -> Result<BlastRadiusResult, QueryError> {
     blast_radius_walk_with_options(
         conn,
@@ -9291,7 +9314,7 @@ fn blast_radius_walk_with_options(
     limit: usize,
     probe_depth: Option<usize>,
     include_low_signal: bool,
-    report_tests: &[TestTarget],
+    report_tests: &[(usize, TestTarget)],
 ) -> Result<BlastRadiusResult, QueryError> {
     validate_result_limit(limit)?;
     let max_depth = max_depth.min(MAX_BLAST_DEPTH);
@@ -9365,6 +9388,7 @@ fn blast_radius_walk_with_options(
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         });
@@ -9485,6 +9509,7 @@ fn blast_radius_walk_with_options(
         past_depth_tests,
         report_symbols_unchecked: None,
         report_symbols_failed: None,
+        module_tests_incomplete: false,
         report_sites_unchecked: None,
         coverage_gap: None,
     })
@@ -9518,7 +9543,7 @@ struct WalkSeeds<'a> {
     target_ids: HashSet<&'a str>,
     changed: Option<&'a BTreeMap<String, Vec<(usize, usize)>>>,
     file_seed: bool,
-    report_tests: &'a [TestTarget],
+    report_tests: &'a [(usize, TestTarget)],
 }
 
 /// What a walk reached up to one depth, before `limit` cuts the lists.
@@ -10009,7 +10034,7 @@ fn collect_walk(
     let mut callers_beyond_depth = false;
     let mut likely_tests = Vec::new();
     let mut impacted_symbols = Vec::new();
-    let mut seen_test_keys = HashSet::new();
+    let mut test_depths = HashMap::new();
 
     let lifecycle = if has_column(conn, "symbols", "test_lifecycle") {
         "COALESCE(s.test_lifecycle, 0) != 0"
@@ -10060,8 +10085,9 @@ fn collect_walk(
             continue;
         }
         for test in seed_tests(conn, &seed, origin)? {
-            if seen_test_keys.insert(format!("{}:{}", test.path, test.line)) {
-                non_constructor_test_keys.insert((test.path.clone(), test.line));
+            let key = (test.path.clone(), test.line);
+            if test_depths.insert(key.clone(), 0).is_none() {
+                non_constructor_test_keys.insert(key);
                 likely_tests.push(test);
             }
         }
@@ -10165,14 +10191,15 @@ fn collect_walk(
             }
             let constructor_only = min_via > 0;
             if is_test_target {
-                let key = format!("{}:{}", path, line);
                 let test_key = (path.clone(), line);
+                let first = !test_depths.contains_key(&test_key);
+                test_depths.entry(test_key.clone()).or_insert(depth);
                 if constructor_only {
                     constructor_only_test_keys.insert(test_key);
                 } else {
                     non_constructor_test_keys.insert(test_key);
                 }
-                if seen_test_keys.insert(key) {
+                if first {
                     let pytest_fixture = is_pytest_fixture(&name, &path);
                     let caller = if depth == 1 {
                         "direct caller".to_string()
@@ -10205,12 +10232,14 @@ fn collect_walk(
                 }
             } else if let Some(test) = enclosing_walk_test(conn, parent.as_deref())? {
                 let test_key = (test.path.clone(), test.line);
+                let first = !test_depths.contains_key(&test_key);
+                test_depths.entry(test_key.clone()).or_insert(depth);
                 if constructor_only {
                     constructor_only_test_keys.insert(test_key);
                 } else {
                     non_constructor_test_keys.insert(test_key);
                 }
-                if seen_test_keys.insert(format!("{}:{}", test.path, test.line)) {
+                if first {
                     let caller = if depth == 1 {
                         "direct caller".to_string()
                     } else {
@@ -10285,7 +10314,10 @@ fn collect_walk(
             } else {
                 non_constructor_test_keys.insert(test_key);
             }
-            if seen_test_keys.insert(format!("{}:{}", test.path, test.line)) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                test_depths.entry((test.path.clone(), test.line))
+            {
+                entry.insert(usize::MAX);
                 likely_tests.push(TestTarget {
                     reason: format!("uses fixture `{shown}`"),
                     ..test
@@ -10306,7 +10338,10 @@ fn collect_walk(
             } else {
                 non_constructor_test_keys.insert(test_key);
             }
-            if seen_test_keys.insert(format!("{}:{}", test.path, test.line)) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                test_depths.entry((test.path.clone(), test.line))
+            {
+                entry.insert(usize::MAX);
                 likely_tests.push(TestTarget {
                     reason: format!("setup `{setup}` runs before it"),
                     ..test
@@ -10315,14 +10350,24 @@ fn collect_walk(
         }
     }
     likely_tests.retain(|test| !replaced.contains(&(test.path.clone(), test.line)));
-    for test in seeds.report_tests {
+    for (report_depth, test) in seeds.report_tests {
+        let report_depth = *report_depth;
+        if report_depth > max_depth {
+            callers_beyond_depth = true;
+            continue;
+        }
         let key = (test.path.clone(), test.line);
         let constructor_only =
             constructor_only_test_keys.contains(&key) && !non_constructor_test_keys.contains(&key);
+        let previous = test_depths.get(&key).copied();
+        test_depths.insert(
+            key.clone(),
+            previous.unwrap_or(report_depth).min(report_depth),
+        );
         non_constructor_test_keys.insert(key);
-        if seen_test_keys.insert(format!("{}:{}", test.path, test.line)) {
+        if previous.is_none() {
             likely_tests.push(test.clone());
-        } else if constructor_only
+        } else if (constructor_only || previous.is_some_and(|depth| depth > report_depth))
             && let Some(row) = likely_tests
                 .iter_mut()
                 .find(|row| row.path == test.path && row.line == test.line)
@@ -10349,6 +10394,10 @@ fn collect_walk(
                 other_tests.push(test);
             }
         }
+        other_tests.sort_by_cached_key(|test| {
+            let key = (test.path.clone(), test.line);
+            (test_depths.get(&key).copied().unwrap_or(usize::MAX), key)
+        });
         for (path, mut tests) in constructor_tests_by_file {
             if tests.len() > 1 {
                 let count = tests.len();
