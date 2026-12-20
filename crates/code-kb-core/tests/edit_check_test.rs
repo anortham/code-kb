@@ -1402,6 +1402,14 @@ fn a_spent_time_budget_stops_the_check_and_says_so() {
     assert!(check.changes.is_empty());
     assert_eq!(check.cuts.len(), 1);
     assert_has(&check.cuts[0], "time budget");
+    for text in [
+        format_edit_check(&check),
+        code_kb_core::formatters::format_edit_check_page(&check, 0, 5),
+    ] {
+        assert_lacks(&text, "no symbol changed shape");
+        assert_has(&text, "incomplete check, no shape changes confirmed");
+        assert_has(&text, "time budget");
+    }
 }
 
 #[test]
@@ -4968,7 +4976,7 @@ fn a_symbol_the_extractor_lost_to_a_parse_error_is_not_removed_and_the_cut_names
 
     assert_lacks(&text, "removed");
     assert_lacks(&text, "fields");
-    assert_has(&text, "no symbol changed shape.");
+    assert_has(&text, "incomplete check, no shape changes confirmed.");
     assert_has(
         &text,
         "Cut: Not compared: 3 symbols of `src/lib.rs` whose names stand in a parse error at lines 2-",

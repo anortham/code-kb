@@ -2964,8 +2964,13 @@ pub fn format_edit_check(check: &EditCheck) -> String {
     };
     let mut out = String::new();
     if check.changes.is_empty() {
+        let outcome = if check.cuts.is_empty() {
+            "no symbol changed shape"
+        } else {
+            "incomplete check, no shape changes confirmed"
+        };
         out.push_str(&format!(
-            "check_edit: working tree against {} ({source}): no symbol changed shape.\n",
+            "check_edit: working tree against {} ({source}): {outcome}.\n",
             check.rev
         ));
         push_edit_cuts(&mut out, check);
@@ -3030,7 +3035,7 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
     if limit == 0 {
         return ZERO_LIMIT_NOTICE.to_string();
     }
-    if offset == 0 && limit == DEFAULT_EDIT_PAGE_SIZE {
+    if check.changes.is_empty() || (offset == 0 && limit == DEFAULT_EDIT_PAGE_SIZE) {
         return format_edit_check(check);
     }
     let source = match check.source {
@@ -3039,14 +3044,6 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
         BaseSource::Head => "HEAD",
     };
     let mut out = String::new();
-    if check.changes.is_empty() {
-        out.push_str(&format!(
-            "check_edit: working tree against {} ({source}): no symbol changed shape.\n",
-            check.rev
-        ));
-        push_edit_cuts(&mut out, check);
-        return out;
-    }
     out.push_str(&format!(
         "check_edit: working tree against {} ({source}), {} {} changed\n{} shape {}:\n",
         check.rev,
