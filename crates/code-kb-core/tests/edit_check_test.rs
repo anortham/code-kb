@@ -1342,7 +1342,7 @@ fn a_test_list_past_the_kept_fifty_states_the_count_and_the_broader_scope() {
     assert_eq!(check.tests.len(), 50);
     assert_eq!(check.tests_found, 60);
     let text = format_edit_check(&check);
-    assert_has(&text, "; … 52 more\n");
+    assert_has(&text, "; 8 shown, 50 available by paging, 60 found\n");
     assert_has(
         &text,
         "Tests to run may be incomplete: the check keeps 50 of 60. Broader test command: `pytest`\n",

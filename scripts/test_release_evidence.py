@@ -905,26 +905,6 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertEqual(outside.returncode, 1)
         self.assertIn("outside", outside.stderr.lower())
 
-    def test_dogfood_validation_rejects_changed_and_outside_transcripts(self):
-        evidence = self.start_dogfood()
-        finalized = self.finalize_dogfood(evidence)
-        self.assertEqual(finalized.returncode, 0, finalized.stderr)
-        report = self.dogfood_report(self.base_commit)
-        claude = self.session_dir / "claude.md"
-        original = claude.read_bytes()
-        claude.write_text("Edited after finalization.\n")
-        changed = self.validate_dogfood(evidence, report)
-        self.assertEqual(changed.returncode, 1)
-        self.assertIn("changed claude session transcript", changed.stderr.lower())
-
-        claude.write_bytes(original)
-        value = json.loads(evidence.read_text())
-        value["sessions"]["codex"]["path"] = "../outside/codex.md"
-        evidence.write_text(json.dumps(value))
-        outside = self.validate_dogfood(evidence, report)
-        self.assertEqual(outside.returncode, 1)
-        self.assertIn("outside", outside.stderr.lower())
-
     def test_start_dogfood_records_source_head_and_tested_binary_hash_separately(self):
         session_dir = self.repo / "target/dogfood/20261026T000000Z"
         session_dir.mkdir(parents=True, exist_ok=True)

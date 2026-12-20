@@ -2990,7 +2990,12 @@ pub fn format_edit_check(check: &EditCheck) -> String {
             check.tests[..shown].join("; ")
         ));
         let found = check.tests_found.max(check.tests.len());
-        if shown < found {
+        if found > check.tests.len() {
+            out.push_str(&format!(
+                "; {shown} shown, {} available by paging, {found} found",
+                check.tests.len()
+            ));
+        } else if shown < found {
             out.push_str(&format!("; … {} more", found - shown));
         }
         out.push('\n');
