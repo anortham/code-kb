@@ -2043,3 +2043,41 @@ fn a_qualified_name_never_names_a_type_parameter_of_the_same_name() {
         "arguments `(App.Entity)` bind only `Keep(Entity)`",
     );
 }
+
+#[test]
+fn overlapping_dotnet_projects_cannot_prove_a_simple_type_binding() {
+    for (extension, source, caller, call) in [
+        (
+            "cs",
+            "public static class S {\n public static void Take(Widget w) {}\n public static void Take(object o) {}\n}\n",
+            "public class C {\n public void Go(Widget w) {\n  S.Take(w);\n }\n}\n",
+            "S.Take(w)",
+        ),
+        (
+            "vb",
+            "Public Class S\n Public Shared Sub Take(w As Widget)\n End Sub\n Public Shared Sub Take(o As Object)\n End Sub\nEnd Class\n",
+            "Public Class C\n Public Sub Go(w As Widget)\n  S.Take(w)\n End Sub\nEnd Class\n",
+            "S.Take(w)",
+        ),
+    ] {
+        let item = if extension == "cs" { "Using" } else { "Import" };
+        let project = |lib: &str| {
+            format!(
+                r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><{item} Include="{lib}" /></ItemGroup></Project>"#
+            )
+        };
+        let path = format!("S.{extension}");
+        let user = format!("C.{extension}");
+        let repo = scanned_repo(&[
+            (&format!("One.{extension}proj"), &project("Lib1")),
+            (&format!("Two.{extension}proj"), &project("Lib2")),
+            (&path, source),
+            (&user, caller),
+        ]);
+        assert_kept(
+            &report_of(&repo, "Take", &path, 1),
+            &user,
+            line_of(&repo, &user, call),
+        );
+    }
+}

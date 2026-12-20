@@ -13022,3 +13022,78 @@ fn a_member_access_on_a_call_result_never_reaches_a_top_level_function() {
         "a member access on a call result never reaches the top-level `error`",
     );
 }
+
+#[test]
+fn razor_bind_after_calls_the_handler_and_msbuild_links_physical_sources() {
+    let path = "Shared/Card.razor";
+    let repo = scanned_repo(&[
+        (
+            "App/Web.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk.Web">
+<ItemGroup>
+<Compile Include="../Shared/Counter.cs" Link="Models/Alias.cs" />
+<RazorComponent Include="../Shared/Card.razor" Link="Components/Other.razor" />
+</ItemGroup>
+</Project>"#,
+        ),
+        ("Shared/Counter.cs", "public class Counter {}"),
+        (
+            path,
+            r#"<a href="/orders/@OrderId">Order</a>
+<input @bind="Name" @bind:after="Save" />
+@code {
+    public string Name { get; set; } = "";
+    public int OrderId { get; set; }
+    void Save() {}
+}"#,
+        ),
+    ]);
+    let calls = report(&repo, "Save", Some(path));
+    assert_eq!(site_at(&calls, path, 2).label, SiteLabel::Proven);
+    let conn = open_read_only(&repo.db).unwrap();
+    let mut imports = conn.prepare("SELECT target_display_name FROM pending_relationships WHERE path = 'App/Web.csproj' AND kind = 'imports' ORDER BY target_display_name").unwrap();
+    let targets = imports
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(targets, ["../Shared/Card.razor", "../Shared/Counter.cs"]);
+    let mut reads = conn
+        .prepare("SELECT name FROM identifiers WHERE path = ?1 AND start_line = 1")
+        .unwrap();
+    let names = reads
+        .query_map([path], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(names, ["OrderId"]);
+}
+
+#[test]
+fn fsharp_tuple_parameters_keep_annotations_and_measure_ends_at_its_declaration() {
+    let repo = scanned_repo(&[(
+        "Sample.fs",
+        "module Sample\n[<Measure>]\ntype kg\n\n\nlet f (n: int, s: string) = n\n",
+    )]);
+    let conn = open_read_only(&repo.db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT signature, end_line FROM symbols WHERE name IN ('kg', 'n', 's') ORDER BY name",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("type kg".into(), 3),
+            ("n: int".into(), 6),
+            ("s: string".into(), 6)
+        ]
+    );
+}

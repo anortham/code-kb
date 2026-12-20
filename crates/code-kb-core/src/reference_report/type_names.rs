@@ -188,10 +188,20 @@ pub(super) struct TypeNames {
 /// A `.csproj` or `.vbproj` and the namespaces it opens in each of its files.
 #[derive(Debug, Default)]
 struct BuildProject {
+    ambiguous: bool,
     folder: String,
     opens: Vec<String>,
     /// A `using` alias of the project, which can give any simple name another meaning.
     aliases: Vec<String>,
+}
+
+impl BuildProject {
+    fn ambiguous() -> Self {
+        Self {
+            ambiguous: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl TypeNames {
@@ -877,7 +887,7 @@ impl TypeNames {
         };
         let vbnet = self.language == "vbnet";
         let project = self.build_project(place.path);
-        if project.aliases.iter().any(|alias| alias == name) {
+        if project.ambiguous || project.aliases.iter().any(|alias| alias == name) {
             return Ok(Named::Unknown);
         }
         let chain = symbol_chain(conn, scope)?;
@@ -1087,14 +1097,28 @@ impl TypeNames {
             return project.clone();
         }
         let found = loop {
-            let file = std::fs::read_dir(&folder).ok().and_then(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .find(|path| path.extension().is_some_and(|found| found == extension))
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                break BuildProject::ambiguous();
+            };
+            let mut files = entries.filter_map(|entry| match entry {
+                Ok(entry)
+                    if entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) =>
+                {
+                    Some(Ok(entry.path()))
+                }
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
             });
-            if let Some(file) = file {
-                let text = std::fs::read_to_string(&file).unwrap_or_default();
+            if let Some(file) = files.next() {
+                if files.next().is_some() {
+                    break BuildProject::ambiguous();
+                }
+                let Ok(text) = file.and_then(std::fs::read_to_string) else {
+                    break BuildProject::ambiguous();
+                };
                 let relative = folder
                     .strip_prefix(&self.root)
                     .map(|relative| relative.to_string_lossy().replace('\\', "/"))
@@ -1149,6 +1173,7 @@ impl TypeNames {
             );
         }
         BuildProject {
+            ambiguous: false,
             folder,
             opens,
             aliases,

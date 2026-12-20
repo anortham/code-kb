@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.12.1 with 42 language IDs.
+3.13.0 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -82,6 +82,24 @@ The operation codes describe fixture assertions:
 - CSS uses a selector, a public custom property, a `var()` reference, and explicit `@function` custom functions. Julie writes each `@function --name(...)` as a `function` row named by its decoded name (`--escaped\ name_css` is `--escaped name_css`; the signature and the skeleton keep the written spelling), and each call as a `call` identifier with that decoded name and `arg_count`. ASCII, Unicode, and escaped declarations are checked through lookup, skeleton, body, and context, and their calls across references, context, and impact. [`result-call.css`](../evals/languages/tests/css/result-call.css) checks a `result:` call whose name extends a shorter function's name (`--foo名` and `--foo`), and [`other-stylesheet.css`](../evals/languages/tests/css/other-stylesheet.css) checks a call of a function that another stylesheet declares. The fixture reports CSS parse diagnostics while still extracting the selected symbols; this is limited syntax coverage. The fixture's ordinary declarations are not expanded into standalone symbols.
 - Erlang's exported function name occurs in both the export attribute and declaration. Its refresh changes both declaration-bearing occurrences while leaving the caller's old call in place so edit-check evidence remains meaningful.
 - `gosum` is an intentional no-symbol fixture. Its checksum is changed and rescanned; no symbol, body, or caller is expected.
+
+## Julie 3.13 .NET coverage
+
+[Julie 3.13.0](https://github.com/anortham/julie-extractors/releases/tag/v3.13.0)
+keeps schema 8 and the same language IDs and capability flags. The first query
+with the new extractor rebuilds an older index through the existing version guard.
+
+- The Razor regression in [reference_report_test.rs](../crates/code-kb-core/tests/reference_report_test.rs)
+  checks that `@bind:after` calls its handler and that only the expression in
+  a mixed URL attribute creates a variable read. The MSBuild fixture checks
+  that explicit `Compile` and `RazorComponent` imports point to physical paths.
+  These facts alone do not prove which project compiles a shared file.
+- C# and VB.NET overload checks leave simple type bindings unproven when the
+  nearest folder has multiple matching project files or its project cannot
+  be read. [overload_binding_test.rs](../crates/code-kb-core/tests/overload_binding_test.rs)
+  covers both languages.
+- The F# regression checks typed tuple parameter signatures and the last
+  source line of a unit of measure followed by blank lines.
 
 ## Julie 3.12 corrected facts
 

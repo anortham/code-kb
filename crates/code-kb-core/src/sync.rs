@@ -53,7 +53,7 @@ pub enum SyncError {
     },
 }
 
-pub const PINNED_JULIE_VERSION: &str = "3.12.1";
+pub const PINNED_JULIE_VERSION: &str = "3.13.0";
 
 /// Extraction level for new artifacts: facts, call and variable-reference identifiers,
 /// call metadata, and annotations, without full-level metrics or source regions.
@@ -1303,7 +1303,8 @@ mod tests {
     #[test]
     fn pinned_version_matches_the_pins_file() {
         let pins = include_str!("../../../scripts/julie-pins.json");
-        assert!(pins.contains(&format!("\"version\": \"{}\"", super::PINNED_JULIE_VERSION)));
+        let pins: serde_json::Value = serde_json::from_str(pins).unwrap();
+        assert_eq!(pins["version"], super::PINNED_JULIE_VERSION);
     }
 
     use super::*;

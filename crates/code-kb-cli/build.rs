@@ -29,11 +29,16 @@ fn main() {
         return;
     }
 
-    // Read pinned version from scripts/julie-pins.json; if pins file is absent (e.g. packaged on crates.io), skip verification
     let pinned_version = if pins_file.exists() {
         let content =
             std::fs::read_to_string(&pins_file).expect("Failed to read scripts/julie-pins.json");
-        parse_version(&content).unwrap_or_else(|| "2.42.3".to_string())
+        let pins: serde_json::Value =
+            serde_json::from_str(&content).expect("Invalid JSON in scripts/julie-pins.json");
+        pins["version"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .expect("Expected a nonempty version string in scripts/julie-pins.json")
+            .to_owned()
     } else {
         println!(
             "cargo:warning=scripts/julie-pins.json not found; bypassing julie-extract build verification"
@@ -106,7 +111,7 @@ fn main() {
         }
     };
 
-    // Run --version on found binary
+    println!("cargo:rerun-if-changed={}", bin_path.display());
     let output = match Command::new(&bin_path).arg("--version").output() {
         Ok(out) => out,
         Err(e) => {
@@ -149,19 +154,6 @@ fn main() {
         eprintln!("===================================================================\n");
         std::process::exit(1);
     }
-}
-
-fn parse_version(content: &str) -> Option<String> {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("\"version\":") {
-            let v = rest
-                .trim()
-                .trim_matches(|c| c == '"' || c == ',' || c == ' ');
-            return Some(v.to_string());
-        }
-    }
-    None
 }
 
 fn extract_semver(s: &str) -> Option<String> {

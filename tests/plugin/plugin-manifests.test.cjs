@@ -133,6 +133,12 @@ test('cargo-binstall downloads the published archive format for every release ta
   }
 });
 
+test('only the release publishing job has contents write permission', () => {
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/release-binaries.yml'), 'utf8');
+  assert.match(workflow, /^permissions:\n  actions: read\n  contents: read$/m);
+  assert.match(workflow, /  release:\n    name: Create GitHub Release\n    needs: \[build\]\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write/m);
+});
+
 test('the release gate requires green exact-commit CI and matching versions', { skip: process.platform === 'win32' && 'uses POSIX shell fixtures for an Ubuntu workflow' }, () => {
   const version = read('.claude-plugin/plugin.json').version;
   assert.equal(runReleaseGate().status, 0);
