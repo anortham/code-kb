@@ -618,6 +618,13 @@ impl<T: Watcher, C: FileIdCache> Debouncer<T, C> {
     /// # Ok(())
     /// # }
     /// ```
+    #[cfg_attr(
+        windows,
+        allow(
+            clippy::result_large_err,
+            reason = "Preserve notify's public UpdatePathsError type, which reaches 128 bytes on Windows"
+        )
+    )]
     pub fn update_paths<Op: Into<PathOp>>(
         &mut self,
         ops: impl IntoIterator<Item = Op>,

@@ -80,6 +80,8 @@
     }
   ],
   "test_commands": [
+    "cargo test -p code-kb-core --locked --lib update_paths",
+    "cargo test -p code-kb-cli --locked --test mcp_test",
     "node --test tests/plugin/*.test.cjs",
     "cargo test -p code-kb-core --locked --test blast_radius_test a_method_read_",
     "cargo test -p code-kb-core --locked --test blast_radius_test",
