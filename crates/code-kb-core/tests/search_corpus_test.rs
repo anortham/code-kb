@@ -428,6 +428,92 @@ fn multiword_search_does_not_fill_the_top_twenty_with_one_term_name_hits() {
 }
 
 #[test]
+fn multiword_search_drops_one_term_code_and_document_hits_after_three_code_matches() {
+    let blog = r#"@bp.route("/create", methods=("GET", "POST"))
+def create():
+    """Create a post."""
+    return None
+
+
+@bp.route("/<int:id>/update", methods=("GET", "POST"))
+def update(id):
+    """Update a post."""
+    return None
+
+
+@bp.route("/<int:id>/delete", methods=("POST",))
+def delete(id):
+    """Delete a post."""
+    return None
+
+
+def get_post(id):
+    """Get a post by id."""
+    return None
+"#;
+    let auth = r#"@bp.route("/login", methods=("GET", "POST"))
+def login():
+    """Log in a registered user."""
+    return None
+
+
+@bp.route("/register", methods=("GET", "POST"))
+def register():
+    """Register a new user."""
+    return None
+"#;
+    let (_dir, db) = scanned_repo(&[
+        ("examples/tutorial/flaskr/blog.py", blog),
+        ("examples/tutorial/flaskr/auth.py", auth),
+        (
+            "docs/reference.html",
+            "<html><body><h1>Create</h1><p>Reference.</p></body></html>",
+        ),
+    ]);
+    let conn = open_read_only(&db).unwrap();
+
+    let results = fts_search_symbols_scoped(
+        &conn,
+        "blog post create update delete",
+        None,
+        None,
+        false,
+        20,
+    )
+    .unwrap();
+    let names: Vec<_> = results
+        .iter()
+        .map(|result| result.symbol.name.as_str())
+        .collect();
+
+    assert!(names.contains(&"create"), "{names:#?}");
+    assert!(names.contains(&"update"), "{names:#?}");
+    assert!(names.contains(&"delete"), "{names:#?}");
+    assert!(!names.contains(&"login"), "{names:#?}");
+    assert!(!names.contains(&"register"), "{names:#?}");
+    assert!(!names.contains(&"Create"), "{names:#?}");
+
+    for (kind, path) in [
+        (None, Some("examples/tutorial/flaskr/blog.py")),
+        (Some("function"), None),
+    ] {
+        let scoped = fts_search_symbols_scoped(
+            &conn,
+            "blog post create update delete",
+            kind,
+            path,
+            false,
+            20,
+        )
+        .unwrap();
+        assert!(
+            scoped.iter().any(|result| result.symbol.name == "get_post"),
+            "kind {kind:?} and path {path:?}: {scoped:#?}"
+        );
+    }
+}
+
+#[test]
 fn a_budget_domain_type_ranks_above_its_competing_request_dto() {
     let source = r#"namespace SearchCorpus;
 

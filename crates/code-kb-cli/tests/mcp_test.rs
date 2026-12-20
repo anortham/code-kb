@@ -481,6 +481,7 @@ fn result_text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap()
 }
 
+#[cfg(unix)]
 fn call_until_error(session: &mut McpSession, arguments: &Value, deadline: Instant) -> Value {
     loop {
         let result = session.call("lookup_symbol", arguments.clone());
@@ -3619,10 +3620,15 @@ fn test_mcp_file_uri_project_root_answers_from_that_project() {
     let target = fixture_repo("Beta");
     let mut session = McpSession::start(serve_command(launch.path()));
 
-    let result = session.call(
-        "lookup_symbol",
-        json!({"query": "Beta", "project_root": file_uri(target.path())}),
-    );
+    let arguments = json!({"query": "Beta", "project_root": file_uri(target.path())});
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let result = loop {
+        let result = session.call("lookup_symbol", arguments.clone());
+        if !result_text(&result).starts_with("Indexing ") {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "{result}");
+    };
     assert_ne!(result["isError"], true, "{result}");
     assert!(result_text(&result).contains("struct `Beta` ["), "{result}");
 }
@@ -5073,7 +5079,7 @@ fn test_mcp_names_the_scan_remedy_when_an_unreadable_index_cannot_be_rebuilt() {
     }
 }
 
-/// The end of the scan remedy: the server binary's file name, then the scan of `root`.
+#[cfg(unix)]
 fn scan_remedy_tail(root: &Path) -> String {
     format!(
         "{} scan --root {}` to rebuild the index.",

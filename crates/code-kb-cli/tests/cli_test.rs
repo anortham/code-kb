@@ -534,6 +534,74 @@ fn setup_test_repo() -> tempfile::TempDir {
 }
 
 #[test]
+fn cli_path_filters_reject_paths_outside_the_selected_project() {
+    let root = code_kb_core::safe_tempdir();
+    let other = code_kb_core::safe_tempdir();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname='root'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        other.path().join("Cargo.toml"),
+        "[package]\nname='other'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("lib.rs"), "pub fn local_symbol() {}\n").unwrap();
+    std::fs::write(other.path().join("lib.rs"), "pub fn outside_symbol() {}\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_code-kb"))
+        .arg("--root")
+        .arg(root.path())
+        .args(["lookup", "outside_symbol", "--path"])
+        .arg(other.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("outside workspace root"), "{stderr}");
+    let canonical_root = code_kb_core::Workspace::new(root.path().to_path_buf()).canonical_root;
+    let supplied_path = code_kb_core::workspace::normalize_path(other.path());
+    let displayed_path = code_kb_core::workspace::clean_path(&supplied_path);
+    assert!(
+        stderr.contains(&canonical_root.display().to_string()),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&displayed_path.display().to_string()),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cli_rejects_nested_project_paths_before_creating_an_index() {
+    let root = code_kb_core::safe_tempdir();
+    let nested = root.path().join("child");
+    std::fs::create_dir(root.path().join(".git")).unwrap();
+    std::fs::create_dir_all(nested.join(".git")).unwrap();
+    let nested = code_kb_core::Workspace::new(nested).canonical_root;
+    for args in [
+        ["lookup", "Widget", "--path", "child"],
+        ["body", "Widget", "--file", "child/lib.rs"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_code-kb"))
+            .arg("--root")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("nested project") && stderr.contains(&nested.display().to_string()),
+            "{stderr}"
+        );
+        assert!(!root.path().join(".code-kb/artifact.db").exists());
+    }
+}
+
+#[test]
 fn test_cli_outline() {
     let repo = setup_test_repo();
     let root = repo.path();

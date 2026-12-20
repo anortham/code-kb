@@ -1205,6 +1205,48 @@ fn the_tests_that_reach_a_reader_of_a_removed_field_are_named() {
 }
 
 #[test]
+fn tests_through_a_removed_field_reader_precede_constructor_tests_of_its_owner() {
+    let constructor_tests: String = (0..55)
+        .map(|index| format!("def test_construct_{index}():\n    assert App()\n\n\n"))
+        .collect();
+    let reader_tests: String = (0..5)
+        .map(|index| {
+            format!(
+                "def test_cli_runner_{index}():\n    app = App()\n    assert app.cli_runner() is not None\n\n\n"
+            )
+        })
+        .collect();
+    let repo = committed_repo(&[
+        ("pytest.ini", "[pytest]\n"),
+        (
+            "app.py",
+            "class App:\n    runner_class = object\n\n    def cli_runner(self):\n        return self.runner_class()\n",
+        ),
+        (
+            "tests/test_app.py",
+            &format!("from app import App\n\n\n{constructor_tests}{reader_tests}"),
+        ),
+    ]);
+    write(
+        &repo.root,
+        "app.py",
+        "class App:\n    def cli_runner(self):\n        return self.runner_class()\n",
+    );
+    let check = run_check(&repo, None);
+
+    assert_eq!(check.tests_found, 60);
+    assert_eq!(check.tests.len(), 50);
+    for index in 0..5 {
+        assert!(
+            check.tests[index].ends_with(&format!("tests/test_app.py::test_cli_runner_{index}")),
+            "tests={:?}; changes={:?}",
+            check.tests,
+            check.changes
+        );
+    }
+}
+
+#[test]
 fn a_caller_that_no_indexed_call_reaches_names_the_broader_scope_instead_of_tests() {
     let repo = committed_repo(&[
         ("pytest.ini", "[pytest]\n"),
@@ -1342,7 +1384,7 @@ fn a_test_list_past_the_kept_fifty_states_the_count_and_the_broader_scope() {
     assert_eq!(check.tests.len(), 50);
     assert_eq!(check.tests_found, 60);
     let text = format_edit_check(&check);
-    assert_has(&text, "; … 52 more\n");
+    assert_has(&text, "; 8 shown, 50 available by paging, 60 found\n");
     assert_has(
         &text,
         "Tests to run may be incomplete: the check keeps 50 of 60. Broader test command: `pytest`\n",
@@ -1389,6 +1431,49 @@ fn only_the_thirty_symbols_with_the_most_uses_are_checked_and_the_cut_is_stated(
 }
 
 #[test]
+fn a_short_walk_from_a_second_change_is_kept_before_the_first_changes_direct_test_overflow() {
+    let alpha_tests: String = (0..55)
+        .map(|i| format!("def test_alpha_{i}():\n    assert alpha(1)\n\n\n"))
+        .collect();
+    let repo = committed_repo(&[
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        ),
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/ops.py",
+            "def alpha(value):\n    return value\n\n\ndef beta(value):\n    return value\n\n\ndef use_beta():\n    return beta(1)\n",
+        ),
+        (
+            "tests/test_alpha.py",
+            &format!("from pkg.ops import alpha\n\n\n{alpha_tests}"),
+        ),
+        (
+            "tests/test_beta.py",
+            "from pkg.ops import use_beta\n\n\ndef test_beta():\n    assert use_beta() == 1\n",
+        ),
+    ]);
+    write(
+        &repo.root,
+        "pkg/ops.py",
+        "def alpha(value, required):\n    return value\n\n\ndef beta(value, required):\n    return value\n\n\ndef use_beta():\n    return beta(1)\n",
+    );
+    let check = run_check(&repo, None);
+
+    assert_eq!(check.tests.len(), 50);
+    assert_eq!(check.tests_found, 56);
+    assert!(
+        check
+            .tests
+            .iter()
+            .any(|command| command.ends_with("tests/test_beta.py::test_beta")),
+        "{:?}",
+        check.tests
+    );
+}
+
+#[test]
 fn a_spent_time_budget_stops_the_check_and_says_so() {
     let repo = python_repo();
     write(&repo.root, "helpers.py", "def keep(a):\n    return a\n");
@@ -1402,6 +1487,14 @@ fn a_spent_time_budget_stops_the_check_and_says_so() {
     assert!(check.changes.is_empty());
     assert_eq!(check.cuts.len(), 1);
     assert_has(&check.cuts[0], "time budget");
+    for text in [
+        format_edit_check(&check),
+        code_kb_core::formatters::format_edit_check_page(&check, 0, 5),
+    ] {
+        assert_lacks(&text, "no symbol changed shape");
+        assert_has(&text, "incomplete check, no shape changes confirmed");
+        assert_has(&text, "time budget");
+    }
 }
 
 #[test]
@@ -4968,7 +5061,7 @@ fn a_symbol_the_extractor_lost_to_a_parse_error_is_not_removed_and_the_cut_names
 
     assert_lacks(&text, "removed");
     assert_lacks(&text, "fields");
-    assert_has(&text, "no symbol changed shape.");
+    assert_has(&text, "incomplete check, no shape changes confirmed.");
     assert_has(
         &text,
         "Cut: Not compared: 3 symbols of `src/lib.rs` whose names stand in a parse error at lines 2-",

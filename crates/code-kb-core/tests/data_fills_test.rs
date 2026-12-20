@@ -169,6 +169,24 @@ fn a_lookup_with_a_route_template_lists_the_route_and_its_handler() {
 }
 
 #[test]
+fn a_matching_route_suppresses_word_matches_and_spelling_hints_only_on_a_hit() {
+    let repo = scanned_repo(&[
+        ("app.py", FLASK_APP),
+        ("other.py", "def users(): pass\ndef sessions(): pass\n"),
+    ]);
+    let (hit, rendered) = repo.lookup("/users");
+    assert_eq!(hit.facts.len(), 1, "{rendered}");
+    assert!(hit.ranked.is_empty(), "{rendered}");
+    assert!(!rendered.contains("Did you mean"), "{rendered}");
+    let (miss, rendered) = repo.lookup("/sessions");
+    assert!(miss.facts.is_empty());
+    assert!(
+        miss.ranked.iter().any(|row| row.symbol.name == "sessions"),
+        "{rendered}"
+    );
+}
+
+#[test]
 fn a_lookup_with_a_dotted_key_lists_config_keys_in_toml_json_and_yaml() {
     let repo = scanned_repo(&[
         (

@@ -296,6 +296,9 @@ pub struct Registration {
 /// the project name the runner.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CallingTest {
+    /// How the impact walk reached a supplemental context test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub symbol_id: String,
     pub name: String,
     pub path: String,
@@ -503,8 +506,7 @@ pub struct ContextSlice {
     /// `None` when the callers report failed.
     #[serde(default)]
     pub callers: Option<ContextCallers>,
-    /// The tests of the callers report, then the related tests it does not list, each with the
-    /// command that runs it when the project names the runner.
+    /// Direct and related tests, supplemented by the impact walk when space permits.
     #[serde(default)]
     pub tests: Vec<CallingTest>,
     #[serde(default)]
@@ -606,8 +608,7 @@ pub struct BlastRadiusResult {
     /// found no impacted symbol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callers_report: Option<CallersReportSites>,
-    /// Symbols the walk reached that no indexed code calls, so tests that reach the target
-    /// through them are not listed.
+    /// Symbols with no indexed callers. Tests that reach them at runtime may be missing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_ends: Vec<OpenEnd>,
     /// When the walk stopped at a depth below the largest, the tests that a walk at the largest
@@ -629,6 +630,9 @@ pub struct BlastRadiusResult {
     /// their reports tie to the target are missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_symbols_failed: Option<usize>,
+    /// The bounded search through Python module initialization could not finish.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub module_tests_incomplete: bool,
     /// The sites that the callers reports did not check within their time limit. Such a site is
     /// `likely` or `unresolved` without the checks, so a caller or test it would tie may be
     /// missing.

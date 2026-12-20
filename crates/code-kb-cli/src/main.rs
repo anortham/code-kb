@@ -30,6 +30,31 @@ fn parse_result_limit(raw: &str) -> Result<usize, String> {
     Ok(limit)
 }
 
+fn command_path(workspace: &Workspace, command: &Command) -> anyhow::Result<Option<String>> {
+    let input = match command {
+        Command::Outline(args) => args.path.as_deref().or(args.positional_path.as_deref()),
+        Command::Skeleton(args) => Some(args.file.as_str()),
+        Command::Lookup(args) => args.path.as_deref(),
+        Command::Search(args) => args.path.as_deref(),
+        Command::Facts(args) => args.path.as_deref(),
+        Command::Body(args) => args.file.as_deref(),
+        Command::Context(args) => args.file.as_deref(),
+        Command::Refs(args) => args.file.as_deref(),
+        Command::BlastRadius(args) | Command::Impact(args) => args.file.as_deref(),
+        _ => None,
+    };
+    let Some(path) = input else { return Ok(None) };
+    let (absolute, relative) = workspace.resolve_path(Path::new(path))?;
+    if let Some(nested) = workspace.nested_project_root(&absolute) {
+        anyhow::bail!(
+            "Path '{path}' belongs to the nested project '{}'. Pass --root '{}' to query it.",
+            nested.display(),
+            nested.display()
+        );
+    }
+    Ok(Some(relative))
+}
+
 fn symbol_selector(
     symbol: Option<&String>,
     symbol_id: Option<&String>,
@@ -551,6 +576,7 @@ fn main() -> anyhow::Result<ExitCode> {
         std::process::exit(1);
     }
 
+    let rel_path = command_path(&workspace, &cli.command)?;
     code_kb_core::ensure_index_matches_extractor(
         &workspace,
         &db_path,
@@ -578,10 +604,6 @@ fn main() -> anyhow::Result<ExitCode> {
 
     match cli.command {
         Command::Outline(args) => {
-            let target_path = args.path.or(args.positional_path);
-            let rel_path = target_path
-                .as_deref()
-                .map(|p| workspace.relativize_filter(p));
             let path_filter = rel_path.as_deref();
             if cli.json {
                 let files = queries::load_scoped_files(&conn, path_filter)?;
@@ -617,7 +639,6 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Lookup(args) => {
-            let rel_path = args.path.as_deref().map(|p| workspace.relativize_filter(p));
             let path_filter = rel_path.as_deref();
 
             let query = mcp::McpServer::sanitize_symbol_name(&args.query);
@@ -644,7 +665,6 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Search(args) => {
-            let rel_path = args.path.as_deref().map(|p| workspace.relativize_filter(p));
             let path_filter = rel_path.as_deref();
             ensure_fts_index_path(&db_path)?;
             let matches = fts_search_symbols_explained(
@@ -717,10 +737,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let selector = symbol_selector(args.symbol.as_ref(), args.symbol_id.as_ref())?;
             let selected = match selector {
                 SymbolSelector::Name(name) => {
-                    let path = args
-                        .file
-                        .as_deref()
-                        .map(|path| workspace.relativize_filter(path));
+                    let path = rel_path;
                     select_reference_target(&conn, &name, path.as_deref())?
                 }
                 SymbolSelector::Id(id) => resolve_symbol_op(
@@ -757,10 +774,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let selector = symbol_selector(args.symbol.as_ref(), args.symbol_id.as_ref())?;
             let (target, refs, page_total) = match selector {
                 SymbolSelector::Name(name) => {
-                    let path = args
-                        .file
-                        .as_deref()
-                        .map(|path| workspace.relativize_filter(path));
+                    let path = rel_path;
                     if paged {
                         let (refs, total) = queries::find_callees_page_scoped(
                             &conn,
@@ -917,7 +931,6 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Facts(args) => {
-            let rel_path = args.path.as_deref().map(|p| workspace.relativize_filter(p));
             let raw_cat = args.category.unwrap_or(args.positional_category);
             let cat = raw_cat.trim();
             if cat.is_empty() {

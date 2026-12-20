@@ -58,9 +58,13 @@ run_session() {
   local prompt="${OUT}/${harness}-prompt.md"
   sed "s#PROJECT_ROOT#${wt}#g" scripts/release-dogfood-prompt.md >"${prompt}"
   case "${harness}" in
-    claude) (cd "${wt}" && claude -p --permission-mode bypassPermissions <"${prompt}" >"${OUT}/claude.md" 2>"${OUT}/claude.log") & ;;
+    claude)
+      local config
+      config="$(python3 -c 'import json, sys; print(json.dumps({"mcpServers": {"code-kb": {"command": sys.argv[1], "args": ["serve"]}}}))' "${REPO_ROOT}/target/release/code-kb")"
+      (cd "${wt}" && claude -p --strict-mcp-config --mcp-config "${config}" --permission-mode bypassPermissions <"${prompt}" >"${OUT}/claude.md" 2>"${OUT}/claude.log") & ;;
     codex) (cd "${wt}" && codex exec -c 'mcp_servers.code-kb.default_tools_approval_mode="approve"' \
       -c "mcp_servers.code-kb.command=\"${REPO_ROOT}/target/release/code-kb\"" \
+      -c 'mcp_servers.code-kb.args=["serve"]' -c 'mcp_servers.code-kb.enabled=true' \
       --skip-git-repo-check -s workspace-write -o "${OUT}/codex.md" - <"${prompt}" >"${OUT}/codex.log" 2>&1) & ;;
   esac
 }

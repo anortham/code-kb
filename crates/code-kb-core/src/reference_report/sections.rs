@@ -3641,6 +3641,7 @@ fn with_commands(
             groups: &groups,
         });
         rows.push(CallingTest {
+            reason: None,
             command,
             symbol_id: test.id,
             name: test.name,

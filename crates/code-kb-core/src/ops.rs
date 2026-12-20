@@ -17,6 +17,7 @@ use crate::models::{
     ImpactedSymbol, LabeledSite, OpenEnd, ReferenceReport, ReferenceTarget, SiteLabel, Symbol,
     SymbolSearchResult, TestTarget, is_generated_lambda_name,
 };
+use crate::module_initialization::tests_from_python_module_initializers;
 use crate::queries::{self, QueryError};
 use crate::reference_report::{
     overload_group, reference_report_for_impact, reference_report_for_impact_within,
@@ -271,7 +272,7 @@ pub fn lookup_symbols_op(
     let has_query_name = |symbol: &Symbol| symbol.name.eq_ignore_ascii_case(query);
     let named_exactly = names.iter().any(has_query_name);
     let mut ranked = Vec::new();
-    if limit > 0 && plain && !named_exactly {
+    if limit > 0 && plain && !named_exactly && facts.is_empty() {
         ensure_fts_index_path(db_path)?;
         ranked = queries::fts_search_symbols_scoped(
             conn,
@@ -296,7 +297,7 @@ pub fn lookup_symbols_op(
         queries::NameSuggestions::default()
     } else if found_nothing {
         queries::name_suggestions(conn, query, path_filter, &matches_kind)
-    } else if plain && one_word && !shows_query_name {
+    } else if plain && one_word && !shows_query_name && facts.is_empty() {
         let new_name_of_kind = |s: &Symbol| {
             matches_kind(s)
                 && names
@@ -878,8 +879,10 @@ fn context_slice_within(
     )
     .ok();
     let callers = report.as_ref().map(context_callers);
-    let tests = context_tests(conn, &workspace.root, report.as_ref(), &related_tests)?;
-    let open_ends = context_open_ends(workspace, conn, &target_symbol, report)?;
+    let mut tests = context_tests(conn, &workspace.root, report.as_ref(), &related_tests)?;
+    let impact = context_impact(workspace, conn, &target_symbol, report)?;
+    append_impact_tests(conn, &workspace.root, &mut tests, &impact.likely_tests)?;
+    let open_ends = impact.open_ends;
 
     Ok(ContextSlice {
         target_symbol,
@@ -967,6 +970,7 @@ fn context_tests(
             commanded
                 .remove(&(path.clone(), line))
                 .unwrap_or_else(|| CallingTest {
+                    reason: None,
                     symbol_id: symbol.symbol_id.clone(),
                     name: symbol.name.clone(),
                     path,
@@ -979,32 +983,44 @@ fn context_tests(
     Ok(tests)
 }
 
-/// The open ends of the depth-2 `blast_radius` walk from `target`, with `report` standing in for
-/// the callers report that the walk would run again. A target with no site is no open end, since
-/// the callers section already says that nothing calls it.
-fn context_open_ends(
-    workspace: &Workspace,
+fn append_impact_tests(
     conn: &Connection,
-    target: &Symbol,
-    report: Option<ReferenceReport>,
-) -> Result<Vec<OpenEnd>, OpError> {
-    let path = target.path.replace('\\', "/");
-    let silent = report
-        .as_ref()
-        .is_some_and(|report| report.counts.sites == 0);
-    let mut open_ends = context_walk_open_ends(workspace, conn, target, report)?;
-    if silent {
-        open_ends.retain(|end| end.path != path || end.line != target.start_line);
+    root: &Path,
+    tests: &mut Vec<CallingTest>,
+    walked: &[TestTarget],
+) -> Result<(), OpError> {
+    let remaining = crate::formatters::CONTEXT_TESTS_SHOWN.saturating_sub(tests.len());
+    if remaining == 0 || walked.is_empty() {
+        return Ok(());
     }
-    Ok(open_ends)
+    let mut seen: HashSet<_> = tests.iter().map(|t| (t.path.as_str(), t.line)).collect();
+    let candidates: Vec<_> = walked
+        .iter()
+        .filter(|t| seen.insert((&t.path, t.line)))
+        .take(remaining)
+        .collect();
+    let places: Vec<_> = candidates
+        .iter()
+        .map(|t| (t.path.clone(), t.line))
+        .collect();
+    for mut test in tests_at(conn, root, &places)? {
+        if let Some(row) = candidates
+            .iter()
+            .find(|t| t.path == test.path && t.line == test.line)
+        {
+            test.reason = Some(row.reason.clone());
+            tests.push(test);
+        }
+    }
+    Ok(())
 }
 
-fn context_walk_open_ends(
+fn context_impact(
     workspace: &Workspace,
     conn: &Connection,
     target: &Symbol,
     report: Option<ReferenceReport>,
-) -> Result<Vec<OpenEnd>, OpError> {
+) -> Result<BlastRadiusResult, OpError> {
     let walked = queries::compute_blast_radius_scoped_with_ids_and_low_signal(
         conn,
         &[],
@@ -1016,9 +1032,10 @@ fn context_walk_open_ends(
         false,
     )?;
     let Some(report) = report else {
-        return Ok(walked.open_ends);
+        return Ok(walked);
     };
-    let res = with_calling_tests(
+    let silent = report.counts.sites == 0;
+    let mut res = with_calling_tests(
         workspace,
         conn,
         Some(target.clone()),
@@ -1028,7 +1045,12 @@ fn context_walk_open_ends(
         false,
         Some(report),
     )?;
-    Ok(res.open_ends)
+    if silent {
+        let path = target.path.replace('\\', "/");
+        res.open_ends
+            .retain(|end| end.path != path || end.line != target.start_line);
+    }
+    Ok(res)
 }
 
 /// Generate file skeleton with fresh file synchronization.
@@ -1182,8 +1204,11 @@ pub fn codebase_outline_op_with(
     })?;
 
     let mut unsupported = 0;
+    let mut only_unsupported = None;
     queries::for_each_unsupported_path(conn, &scope, |file_path| {
         unsupported += 1;
+        only_unsupported = (unsupported == 1 && file_path.len() <= 240)
+            .then(|| file_path.replace(['\r', '\n'], " "));
         add_unsupported_to_outline(&mut root_node, file_path, depth, norm_filter);
     })?;
     if let Some(filter) = path_filter
@@ -1240,8 +1265,11 @@ pub fn codebase_outline_op_with(
 
     if unsupported > 0 {
         let noun = if unsupported == 1 { "file" } else { "files" };
+        let path = only_unsupported
+            .map(|path| format!(" ({path})"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "\n[{unsupported} unsupported {noun}: no extractor for the language]\n"
+            "\n[{unsupported} unsupported {noun}: no extractor for the language{path}]\n"
         ));
     }
 
@@ -1606,6 +1634,8 @@ fn file_blast_radius_within(
     let mut tied = HashSet::new();
     let mut gaps = ReportGaps::default();
     let mut callers = Vec::new();
+    let mut module_constructor_callers = Vec::new();
+    let mut module_tests_truncated = false;
     let unchecked = queries::visit_file_report_targets(
         conn,
         &[file],
@@ -1628,23 +1658,60 @@ fn file_blast_radius_within(
                 alone: report_callers(conn, &report, false, false)?,
                 with_walk: report_callers(conn, &report, true, false)?,
             });
+            if target.language == "python" {
+                for site in report.sites.iter().filter(|site| {
+                    site.label == SiteLabel::Proven
+                        && site.site.from_symbol_name == "__init__"
+                        && matches!(site.site.kind.as_str(), "calls" | "call" | "instantiates")
+                }) {
+                    let id = &site.site.from_symbol_id;
+                    if !id.is_empty() && !module_constructor_callers.contains(id) {
+                        if module_constructor_callers.len()
+                            == crate::module_initialization::CONSTRUCTOR_LIMIT
+                        {
+                            module_tests_truncated = true;
+                            break;
+                        }
+                        module_constructor_callers.push(id.clone());
+                    }
+                }
+            }
             if report.tests.iter().all(|test| test.name_only) {
                 return Ok(());
             }
             let name = member_display_name(conn, &target)?;
             for test in report.tests.into_iter().filter(|test| !test.name_only) {
                 if seen.insert((test.path.clone(), test.line)) {
-                    tests.push(TestTarget {
-                        reason: format!("calls `{name}` (find_references)"),
-                        name: test.name,
-                        path: test.path,
-                        line: test.line,
-                    });
+                    tests.push((
+                        1,
+                        TestTarget {
+                            reason: format!("calls `{name}` (find_references)"),
+                            name: test.name,
+                            path: test.path,
+                            line: test.line,
+                        },
+                    ));
                 }
             }
             Ok(())
         },
     )?;
+    if !module_constructor_callers.is_empty() {
+        let supplemental = tests_from_python_module_initializers(
+            conn,
+            &workspace.root,
+            &module_constructor_callers,
+            deadline.min(Instant::now() + Duration::from_millis(500)),
+        )?;
+        module_tests_truncated |= supplemental.truncated;
+        gaps.unchecked_sites += supplemental.unchecked_sites;
+        gaps.failed += supplemental.failed_reports;
+        for test in supplemental.tests {
+            if seen.insert((test.path.clone(), test.line)) {
+                tests.push((3, test));
+            }
+        }
+    }
     let mut res = queries::compute_blast_radius_for_files(
         conn,
         &[file],
@@ -1688,6 +1755,7 @@ fn file_blast_radius_within(
         res.likely_tests.truncate(limit);
     }
     res.report_symbols_unchecked = (unchecked > 0).then_some(unchecked);
+    res.module_tests_incomplete = module_tests_truncated;
     gaps.apply(&mut res);
     Ok(res)
 }
@@ -1904,7 +1972,7 @@ fn with_calling_tests(
     res.likely_tests = first;
     if res.likely_tests.is_empty() && then.is_empty() && (target.is_test || target.test_container) {
         res.likely_tests.push(TestTarget {
-            name: target.name,
+            name: target.name.clone(),
             path: target.path.replace('\\', "/"),
             line: target.start_line,
             reason: "the target is a test".to_string(),
@@ -1926,6 +1994,7 @@ fn with_calling_tests(
     res.likely_tests_found = res.likely_tests.len();
     res.likely_tests_truncated |= res.likely_tests.len() > limit;
     res.likely_tests.truncate(limit);
+    crate::framework_tests::suggest_wsgi_tests(conn, &target, &mut res, limit)?;
     Ok(res)
 }
 
@@ -2579,6 +2648,11 @@ mod tests {
 
         let scoped = codebase_outline_op(&workspace, &conn, 2, Some("src")).unwrap();
         assert!(scoped.contains("2 unsupported files:"), "{scoped}");
+        let docs = codebase_outline_op(&workspace, &conn, 2, Some("docs")).unwrap();
+        assert!(
+            docs.contains("1 unsupported file: no extractor for the language (docs/blob.bin)"),
+            "{docs}"
+        );
     }
 
     #[test]
@@ -2625,7 +2699,11 @@ mod tests {
             out.contains("(1 file without functions or classes: signals.py)"),
             "{out}"
         );
-        assert!(!out.contains("py.typed"), "{out}");
+        assert_eq!(out.matches("py.typed").count(), 1, "{out}");
+        assert!(
+            out.ends_with("[1 unsupported file: no extractor for the language (src/py.typed)]\n"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -1251,6 +1251,9 @@ fn context_callers_section(slice: &ContextSlice) -> String {
     out
 }
 
+const WSGI_TEST_WARNING: &str =
+    "The index cannot confirm which requests reach this handler. Run the full test suite.\n";
+
 fn context_tests_section(slice: &ContextSlice) -> String {
     let mut out = String::from("### Tests to run\n");
     if slice.tests.is_empty() {
@@ -1267,13 +1270,24 @@ fn context_tests_section(slice: &ContextSlice) -> String {
             .as_ref()
             .map(|command| format!(" run: {command}"))
             .unwrap_or_default();
+        let reason = row
+            .reason
+            .as_deref()
+            .map(|reason| format!(" ({})", on_one_line(reason)))
+            .unwrap_or_default();
         let name_only = if row.name_only { " (name only)" } else { "" };
         out.push_str(&format!(
-            "- `{}` [{}:{}]{name_only}{run}\n",
+            "- `{}` [{}:{}]{name_only}{reason}{run}\n",
             on_one_line(&row.name),
             row.path,
             row.line
         ));
+    }
+    if slice.tests[..shown]
+        .iter()
+        .any(|t| t.reason.as_deref() == Some(crate::framework_tests::WSGI_REASON))
+    {
+        out.push_str(WSGI_TEST_WARNING);
     }
     if shown < slice.tests.len() {
         out.push_str(&section_fold(
@@ -1336,15 +1350,15 @@ fn context_conventions_section(slice: &ContextSlice) -> String {
     out
 }
 
+const OPEN_ENDS_INTRO: &str = "No indexed code calls these symbols, so the walk stopped at them. The runtime, a framework, a library, or a call that the index cannot tie may call them, or nothing does. Tests that reach the target through these symbols may be missing:\n";
+
 /// The first three open ends of the depth-2 walk, as `blast_radius` lists them.
 fn context_open_ends(slice: &ContextSlice) -> String {
     const SHOWN: usize = 3;
     if slice.open_ends.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
-        "### Open Ends\nNo indexed code calls these symbols, so the walk stopped at them. The runtime, a framework, a library, or a call that the index cannot tie may call them, or nothing does. The tests above do not include the tests that reach the target through them:\n",
-    );
+    let mut out = format!("### Open Ends\n{OPEN_ENDS_INTRO}");
     for end in slice.open_ends.iter().take(SHOWN) {
         let name = match &end.owner {
             Some(owner) => format!("{owner}.{}", end.name),
@@ -2367,13 +2381,25 @@ fn text_only_window(report: &ReferenceReport, start: usize, limit: usize) -> Str
         }
     }
     let mut out = String::new();
+    let mut offset = start;
     for (path, lines) in per_file {
-        let lines = lines
+        let count = lines.len();
+        let shown = if count > 20 { 3 } else { count };
+        let listed = lines[..shown]
             .iter()
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        out.push_str(&format!("  {path}: {lines}\n"));
+        out.push_str(&format!("  {path}: {listed}"));
+        if shown < count {
+            out.push_str(&format!(
+                " … {} more in this window (use offset {}, limit 20 for lines)",
+                count - shown,
+                offset + shown
+            ));
+        }
+        out.push('\n');
+        offset += count;
     }
     if end < total {
         let remainder = report
@@ -2964,8 +2990,13 @@ pub fn format_edit_check(check: &EditCheck) -> String {
     };
     let mut out = String::new();
     if check.changes.is_empty() {
+        let outcome = if check.cuts.is_empty() {
+            "no symbol changed shape"
+        } else {
+            "incomplete check, no shape changes confirmed"
+        };
         out.push_str(&format!(
-            "check_edit: working tree against {} ({source}): no symbol changed shape.\n",
+            "check_edit: working tree against {} ({source}): {outcome}.\n",
             check.rev
         ));
         push_edit_cuts(&mut out, check);
@@ -2990,7 +3021,12 @@ pub fn format_edit_check(check: &EditCheck) -> String {
             check.tests[..shown].join("; ")
         ));
         let found = check.tests_found.max(check.tests.len());
-        if shown < found {
+        if found > check.tests.len() {
+            out.push_str(&format!(
+                "; {shown} shown, {} available by paging, {found} found",
+                check.tests.len()
+            ));
+        } else if shown < found {
             out.push_str(&format!("; … {} more", found - shown));
         }
         out.push('\n');
@@ -3025,7 +3061,7 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
     if limit == 0 {
         return ZERO_LIMIT_NOTICE.to_string();
     }
-    if offset == 0 && limit == DEFAULT_EDIT_PAGE_SIZE {
+    if check.changes.is_empty() || (offset == 0 && limit == DEFAULT_EDIT_PAGE_SIZE) {
         return format_edit_check(check);
     }
     let source = match check.source {
@@ -3034,14 +3070,6 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
         BaseSource::Head => "HEAD",
     };
     let mut out = String::new();
-    if check.changes.is_empty() {
-        out.push_str(&format!(
-            "check_edit: working tree against {} ({source}): no symbol changed shape.\n",
-            check.rev
-        ));
-        push_edit_cuts(&mut out, check);
-        return out;
-    }
     out.push_str(&format!(
         "check_edit: working tree against {} ({source}), {} {} changed\n{} shape {}:\n",
         check.rev,
@@ -3295,7 +3323,6 @@ fn edit_site_row(site: &EditSite) -> String {
 /// first three on the first page, else the rows of the page window.
 fn open_ends_text(open_ends: &[OpenEnd], page: Option<(usize, usize)>) -> String {
     const FIRST_PAGE: usize = 3;
-    const INTRO: &str = "No indexed code calls these symbols, so the walk stopped at them. The runtime, a framework, a library, or a call that the index cannot tie may call them, or nothing does. The list above does not show the tests that reach the target through them:\n";
     if open_ends.is_empty() {
         return String::new();
     }
@@ -3311,11 +3338,11 @@ fn open_ends_text(open_ends: &[OpenEnd], page: Option<(usize, usize)>) -> String
             );
         }
         Some((offset, _)) => format!(
-            "### Open Ends ({} shown at offset {offset}; {} found)\n{INTRO}",
+            "### Open Ends ({} shown at offset {offset}; {} found)\n{OPEN_ENDS_INTRO}",
             end - start,
             open_ends.len()
         ),
-        None => format!("### Open Ends\n{INTRO}"),
+        None => format!("### Open Ends\n{OPEN_ENDS_INTRO}"),
     };
     for end in &open_ends[start..end] {
         let name = match &end.owner {
@@ -3463,6 +3490,12 @@ fn format_blast_radius_with_page(
                 t.name, t.line, t.reason
             ));
         }
+        if test_rows
+            .iter()
+            .any(|t| t.reason == crate::framework_tests::WSGI_REASON)
+        {
+            out.push_str(WSGI_TEST_WARNING);
+        }
         if let (Some(depth), Some(more)) = (result.stopped_at_depth, result.tests_past_depth)
             && more > 0
         {
@@ -3484,16 +3517,21 @@ fn format_blast_radius_with_page(
             "### Likely Tests to Run (0 shown at offset {}; {} found)\nNo tests at this offset.\n\n",
             offset, result.likely_tests_found
         ));
-    } else if result.likely_tests_truncated || result.traversal_ceiling_reached {
+    } else if result.likely_tests_truncated
+        || result.traversal_ceiling_reached
+        || result.module_tests_incomplete
+    {
         out.push_str("### Likely Tests to Run (0 returned)\n\n");
     } else if let Some(depth) = result.stopped_at_depth {
         let largest = crate::queries::MAX_BLAST_DEPTH;
         let advice = match result.tests_past_depth {
             Some(0) => {
-                format!("No test reaches it within depth {largest}. Run the full test suite.")
+                format!(
+                    "The index found no test path within depth {largest}. Run the full test suite."
+                )
             }
             Some(more) => format!(
-                "No test reaches it within depth {depth}. A `depth` of {largest} lists {}{more} additional distinct {}.",
+                "The index found no test path within depth {depth}. A `depth` of {largest} lists {}{more} additional distinct {}.",
                 if result.tests_past_depth_cut {
                     "at least "
                 } else {
@@ -3502,7 +3540,7 @@ fn format_blast_radius_with_page(
                 plural(more, "test row")
             ),
             None => format!(
-                "No test reaches it within depth {depth}; a larger `depth` may find some. Otherwise run the full test suite."
+                "The index found no test path within depth {depth}. A larger `depth` may find some. Otherwise run the full test suite."
             ),
         };
         out.push_str(&format!(
@@ -3514,6 +3552,9 @@ fn format_blast_radius_with_page(
         );
     }
 
+    if result.module_tests_incomplete {
+        out.push_str("The search through Python module initializers stopped early. Tests that use those objects may be missing.\n\n");
+    }
     if let Some(count) = result.report_symbols_unchecked {
         out.push_str(&format!(
             "find_references did not check {count} {} of the target within the time limit, so tests that only {} reach may be missing.\n\n",
@@ -3667,6 +3708,7 @@ pub fn format_blast_radius_report(
         || result.likely_tests_truncated
         || result.traversal_ceiling_reached
         || result.stopped_at_depth.is_some()
+        || result.module_tests_incomplete
         || result.report_symbols_unchecked.is_some()
         || result.report_symbols_failed.is_some()
         || result.report_sites_unchecked.is_some()
@@ -4815,6 +4857,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -4848,6 +4891,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         }
@@ -5008,6 +5052,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -5309,6 +5354,7 @@ mod tests {
 
     fn sample_test(index: usize) -> CallingTest {
         CallingTest {
+            reason: None,
             symbol_id: format!("id_test_{index}"),
             name: format!("test_{index}"),
             path: format!("tests/t{index}.rs"),
@@ -5552,6 +5598,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -5586,6 +5633,7 @@ mod tests {
             past_depth_tests: vec![("tests/test_more.py".into(), 1)],
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -5618,6 +5666,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -5637,13 +5686,22 @@ mod tests {
                 .contains("No test reaches it through the index. Run the full test suite.\n")
         );
 
+        let incomplete = BlastRadiusResult {
+            module_tests_incomplete: true,
+            ..no_ceiling.clone()
+        };
+        let formatted = format_blast_radius(&incomplete);
+        assert!(formatted.contains("Python module initializers stopped early"));
+        assert!(!formatted.contains("No test reaches it through the index"));
+        assert!(!formatted.contains("raise limit"));
+
         let cut_by_depth = BlastRadiusResult {
             stopped_at_depth: Some(2),
             ..no_ceiling
         };
         let formatted = format_blast_radius(&cut_by_depth);
         assert!(formatted.contains(
-            "No test reaches it within depth 2; a larger `depth` may find some. Otherwise run the full test suite.\n"
+            "The index found no test path within depth 2. A larger `depth` may find some. Otherwise run the full test suite.\n"
         ));
         assert!(!formatted.contains("through the index"));
 
@@ -5653,7 +5711,7 @@ mod tests {
             ..cut_by_depth.clone()
         };
         assert!(format_blast_radius(&deeper_tests).contains(
-            "No test reaches it within depth 2. A `depth` of 5 lists at least 3 additional distinct test rows.\n"
+            "The index found no test path within depth 2. A `depth` of 5 lists at least 3 additional distinct test rows.\n"
         ));
 
         let no_deeper_test = BlastRadiusResult {
@@ -5661,8 +5719,9 @@ mod tests {
             ..cut_by_depth
         };
         assert!(
-            format_blast_radius(&no_deeper_test)
-                .contains("No test reaches it within depth 5. Run the full test suite.\n")
+            format_blast_radius(&no_deeper_test).contains(
+                "The index found no test path within depth 5. Run the full test suite.\n"
+            )
         );
     }
 
@@ -5692,6 +5751,7 @@ mod tests {
             past_depth_tests: Vec::new(),
             report_symbols_unchecked: None,
             report_symbols_failed: None,
+            module_tests_incomplete: false,
             report_sites_unchecked: None,
             coverage_gap: None,
         };
@@ -6617,6 +6677,38 @@ mod tests {
             )
         );
         assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn long_text_only_lists_give_the_exact_offset_to_resume_in_the_same_file() {
+        let mut report = report_of(Vec::new());
+        report.text_only = vec![
+            TextOnlyLines {
+                path: "a.md".into(),
+                lines: vec![4, 9],
+            },
+            TextOnlyLines {
+                path: "b.rst".into(),
+                lines: (11..=70).collect(),
+            },
+        ];
+        report.counts.text_only_lines = 62;
+        let first = format_reference_report(&report, 50);
+        assert!(
+            first.contains(
+                "b.rst: 11, 12, 13 … 45 more in this window (use offset 5, limit 20 for lines)"
+            ),
+            "{first}"
+        );
+        let resumed = format_reference_report_page(&report, 20, 5);
+        assert!(resumed.contains("b.rst: 14, 15, 16"), "{resumed}");
+        let later = format_reference_report_page(&report, 30, 25);
+        assert!(
+            later.contains(
+                "b.rst: 34, 35, 36 … 27 more in this window (use offset 28, limit 20 for lines)"
+            ),
+            "{later}"
+        );
     }
 
     #[test]

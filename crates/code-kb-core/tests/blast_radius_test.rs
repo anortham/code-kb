@@ -2293,3 +2293,91 @@ fn a_broader_scope_lists_the_command_of_each_runner_and_the_paths_none_covers() 
     );
     assert!(!scope.contains("for every reported path"), "{scope}");
 }
+
+#[test]
+fn file_impact_ranks_direct_command_reads_before_indirect_calls_before_paging() {
+    let (_temp, workspace, conn) = scanned(&[
+        ("src/pkg/cli.py", CLICK_CLI),
+        (
+            "src/pkg/service.py",
+            "from pkg.cli import run_command\n\ndef invoke():\n    run_command(None)\n",
+        ),
+        (
+            "tests/test_a.py",
+            "from pkg.service import invoke\n\ndef test_indirect():\n    invoke()\n",
+        ),
+        ("tests/test_z.py", CLICK_TESTS),
+    ]);
+    let page =
+        |limit| blast_radius_op(&workspace, &conn, None, Some("src/pkg/cli.py"), 2, limit).unwrap();
+    let all = page(20);
+    let first = page(1);
+    assert_eq!(first.likely_tests, all.likely_tests[..1]);
+    assert_eq!(first.likely_tests[0].name, "test_run_cert_path", "{all:#?}");
+    assert_eq!(all.likely_tests.last().unwrap().name, "test_indirect");
+    assert_eq!(
+        format_blast_radius(&all)
+            .matches("tests/test_z.py:\n")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_module_object_reaches_its_importing_test_only_at_the_constructor_depth() {
+    let (_temp, workspace, conn) = scanned(&[
+        ("src/pkg/cli.py", "class CommandGroup:\n    pass\n"),
+        (
+            "src/pkg/app.py",
+            "from pkg.cli import CommandGroup\n\nclass Application:\n    def __init__(self):\n        self.commands = CommandGroup()\n",
+        ),
+        (
+            "tests/apps/sample.py",
+            "from pkg.app import Application\n\ninstance = Application()\n",
+        ),
+        ("tests/apps/other.py", "instance = object()\n"),
+        (
+            "tests/test_a.py",
+            "def test_through_import():\n    from apps.sample import instance\n    assert instance.commands\n",
+        ),
+        (
+            "tests/test_b.py",
+            "from apps.other import instance\n\ndef test_unrelated():\n    assert instance\n",
+        ),
+        (
+            "tests/test_z.py",
+            "from pkg.cli import CommandGroup\n\ndef test_direct():\n    assert CommandGroup()\n",
+        ),
+    ]);
+    let impact = |depth, limit| {
+        blast_radius_op(
+            &workspace,
+            &conn,
+            None,
+            Some("src/pkg/cli.py"),
+            depth,
+            limit,
+        )
+        .unwrap()
+    };
+    let shallow = impact(2, 20);
+    assert_eq!(shallow.tests_past_depth, Some(1), "{shallow:#?}");
+    assert!(
+        shallow
+            .likely_tests
+            .iter()
+            .all(|test| test.name != "test_through_import"),
+        "{shallow:#?}"
+    );
+    let deep = impact(3, 20);
+    assert_eq!(
+        deep.likely_tests
+            .iter()
+            .map(|test| test.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_direct", "test_through_import"],
+        "{deep:#?}"
+    );
+    assert!(deep.likely_tests[1].reason.contains("module initializer"));
+    assert_eq!(impact(3, 1).likely_tests, deep.likely_tests[..1]);
+}
