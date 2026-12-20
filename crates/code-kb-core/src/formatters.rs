@@ -3495,10 +3495,12 @@ fn format_blast_radius_with_page(
         let largest = crate::queries::MAX_BLAST_DEPTH;
         let advice = match result.tests_past_depth {
             Some(0) => {
-                format!("No test reaches it within depth {largest}. Run the full test suite.")
+                format!(
+                    "The index found no test path within depth {largest}. Run the full test suite."
+                )
             }
             Some(more) => format!(
-                "No test reaches it within depth {depth}. A `depth` of {largest} lists {}{more} additional distinct {}.",
+                "The index found no test path within depth {depth}. A `depth` of {largest} lists {}{more} additional distinct {}.",
                 if result.tests_past_depth_cut {
                     "at least "
                 } else {
@@ -3507,7 +3509,7 @@ fn format_blast_radius_with_page(
                 plural(more, "test row")
             ),
             None => format!(
-                "No test reaches it within depth {depth}; a larger `depth` may find some. Otherwise run the full test suite."
+                "The index found no test path within depth {depth}. A larger `depth` may find some. Otherwise run the full test suite."
             ),
         };
         out.push_str(&format!(
@@ -5648,7 +5650,7 @@ mod tests {
         };
         let formatted = format_blast_radius(&cut_by_depth);
         assert!(formatted.contains(
-            "No test reaches it within depth 2; a larger `depth` may find some. Otherwise run the full test suite.\n"
+            "The index found no test path within depth 2. A larger `depth` may find some. Otherwise run the full test suite.\n"
         ));
         assert!(!formatted.contains("through the index"));
 
@@ -5658,7 +5660,7 @@ mod tests {
             ..cut_by_depth.clone()
         };
         assert!(format_blast_radius(&deeper_tests).contains(
-            "No test reaches it within depth 2. A `depth` of 5 lists at least 3 additional distinct test rows.\n"
+            "The index found no test path within depth 2. A `depth` of 5 lists at least 3 additional distinct test rows.\n"
         ));
 
         let no_deeper_test = BlastRadiusResult {
@@ -5666,8 +5668,9 @@ mod tests {
             ..cut_by_depth
         };
         assert!(
-            format_blast_radius(&no_deeper_test)
-                .contains("No test reaches it within depth 5. Run the full test suite.\n")
+            format_blast_radius(&no_deeper_test).contains(
+                "The index found no test path within depth 5. Run the full test suite.\n"
+            )
         );
     }
 
