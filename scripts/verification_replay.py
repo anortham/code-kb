@@ -594,9 +594,54 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def audit_inputs(args: argparse.Namespace) -> int:
+    """Detect duplicate base/patch pairs before exposing a candidate to private cases."""
+    try:
+        lines = Path(args.hashes).read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ReplayError(f"cannot read input inventory: {error}") from error
+    tasks: dict[str, dict[str, str]] = {}
+    for number, line in enumerate(lines, 1):
+        digest, sep, path = line.partition("  ")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ReplayError(f"invalid input hash on line {number}")
+        if not path.startswith("cases/"):
+            continue
+        case, slash, entry = path[6:].partition("/")
+        if not case or not slash or not entry:
+            raise ReplayError(f"invalid case path on line {number}")
+        files = tasks.setdefault(case, {})
+        if entry in files:
+            raise ReplayError(f"duplicate input path {path}")
+        files[entry] = digest
+    if not tasks:
+        raise ReplayError("no confirmation cases in the inventory")
+    inputs = {}
+    patches = {}
+    duplicates = []
+    for case, files in sorted(tasks.items()):
+        base = tuple(sorted((name, value) for name, value in files.items() if name.startswith("base/")))
+        fault = files.get("fault.patch")
+        if not base or not fault:
+            raise ReplayError(f"{case} missing base or fault")
+        previous = inputs.setdefault((base, fault), case)
+        shared = patches.setdefault(fault, case)
+        if previous != case:
+            duplicates.append(f"{previous} and {case}")
+        elif shared != case:
+            print(f"review shared patch on different bases in {shared} and {case}")
+    if duplicates:
+        raise ReplayError("identical bases and faults in " + ", ".join(duplicates))
+    print(f"{len(inputs)} distinct base and fault pairs. Review task independence separately.")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     subcommands = root.add_subparsers(dest="command", required=True)
+    audit = subcommands.add_parser("audit-inputs", help="detect repeated offline cases from their hash inventory")
+    audit.add_argument("--hashes", required=True)
+    audit.set_defaults(function=audit_inputs)
     validate = subcommands.add_parser("validate", help="check frozen cases and replay result integrity")
     validate.add_argument("--manifest", required=True)
     validate.add_argument("--results", required=True)

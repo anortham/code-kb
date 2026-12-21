@@ -159,5 +159,42 @@ class VerificationReplayTests(unittest.TestCase):
         self.assertIn("case-a baseline tests did not pass", result.stderr)
 
 
+class ConfirmationInventoryTests(unittest.TestCase):
+    def audit(self, rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "input.sha256"
+            manifest.write_text("".join(
+                f"{hashlib.sha256(data.encode()).hexdigest()}  {path}\n"
+                for path, data in rows
+            ), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "audit-inputs", "--hashes", str(manifest)],
+                text=True, capture_output=True, check=False,
+            )
+
+    def test_rejects_the_same_base_and_fault_under_two_ids_even_with_different_controls(self):
+        result = self.audit([
+            ("cases/A/base/app.py", "base"), ("cases/A/fault.patch", "fault"),
+            ("cases/A/valid-01.patch", "format"),
+            ("cases/B/fault.patch", "fault"), ("cases/B/base/app.py", "base"),
+            ("cases/B/valid-01.patch", "rename"),
+        ])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("A and B", result.stderr)
+
+    def test_shared_patch_context_with_distinct_base_sources_is_flagged_for_review(self):
+        result = self.audit([
+            ("cases/A/base/app.py", "first"), ("cases/A/fault.patch", "fault"),
+            ("cases/B/base/app.py", "second"), ("cases/B/fault.patch", "fault"),
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("review shared patch", result.stdout)
+
+    def test_rejects_an_incomplete_case_inventory(self):
+        result = self.audit([("cases/A/fault.patch", "fault")])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing base or fault", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
