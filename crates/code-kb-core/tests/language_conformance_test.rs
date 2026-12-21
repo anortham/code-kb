@@ -876,3 +876,47 @@ fn css_custom_function_calls_reach_their_functions_in_this_and_other_stylesheets
     let shorter_report = reference_report(&conn, &workspace.root, &shorter, false).unwrap();
     assert!(shorter_report.sites.is_empty(), "{shorter_report:#?}");
 }
+
+#[test]
+fn change_verification_inventory_tracks_the_installed_registry() {
+    let source =
+        fs::read_to_string(repository_root().join("evals/change-verification/coverage.json"))
+            .unwrap();
+    let inventory: serde_json::Value = serde_json::from_str(&source).unwrap();
+    let languages = inventory["languages"].as_array().unwrap();
+    let ids: BTreeSet<_> = languages
+        .iter()
+        .map(|entry| entry["language"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids.len(), languages.len());
+    assert_eq!(ids, installed_language_ids());
+    let output = execute_julie_extract(&["languages", "--json"]).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let mut route_languages = BTreeSet::new();
+    let mut route_patterns = BTreeSet::new();
+    for pattern in report["structural_fact_patterns"].as_array().unwrap() {
+        let keys = pattern["metadata_keys"].as_array().unwrap();
+        if ["verb", "route_template"]
+            .iter()
+            .all(|key| keys.iter().any(|field| field["key"] == *key))
+        {
+            let id = pattern["pattern_id"].as_str().unwrap();
+            route_patterns.insert(id);
+            for language in pattern["languages"].as_array().unwrap() {
+                route_languages.insert(language.as_str().unwrap());
+            }
+        }
+    }
+    assert_eq!((route_patterns.len(), route_languages.len()), (38, 24));
+    let registrations = &inventory["registration_inventory"];
+    let set = |name: &str| {
+        registrations[name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(route_patterns, set("direct_verb_template_pattern_ids"));
+    assert_eq!(route_languages, set("direct_language_ids"));
+}

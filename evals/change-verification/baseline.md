@@ -42,6 +42,7 @@ The tabs marker-loss context also lists `Accordion_ClientMode_SelectedIndexChang
 The baseline used the absolute old binary and pinned extractor paths and disabled telemetry:
 
 ```bash
+JULIE_EXTRACT_BIN="$PWD/.tools/julie-extract" \
 python3 -B scripts/verification_replay.py run \
   --manifest "$PWD/evals/change-verification/development.json" \
   --code-kb "$PWD/target/verification/old/code-kb" \
@@ -52,6 +53,8 @@ python3 -B scripts/verification_replay.py run \
   --scratch "$PWD/target/verification/development/snapshots-v2" \
   --out "$PWD/target/verification/development/results-v2.json"
 ```
+
+The validator rejects a missing baseline, changed patch, reused confirmation input, missing result, an unsafe case ID, failed clean tests and incomplete channel results. The final seven-test worker output is retained at `target/verification/development/worker-test-output.log`.
 
 Validation and the assigned worker test command:
 

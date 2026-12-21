@@ -40,6 +40,7 @@ ROUTE_QUERY_FAMILIES = (
     ".server_route.",
     ".route_definition.",
 )
+CONSUMER_BASELINE_COMMIT = "e92c126efbe9a13de348c616e058e23de26b694f"
 
 
 class CoverageError(RuntimeError):
@@ -115,14 +116,14 @@ def classify_registration_pattern(pattern: dict[str, Any]) -> str | None:
     metadata = pattern_metadata(pattern)
     keys = set(metadata)
 
+    if pattern_id == "openapi.route.v1":
+        return "api_documentation_route"
     if {"verb", "route_template"} <= keys:
         return "http_route_declares_verb_and_template"
     if pattern_id == "http.client_request.v1":
         return "outbound_http_request_not_registration"
     if "route_reference" in pattern_id:
         return "route_reference_not_registration"
-    if pattern_id == "openapi.route.v1":
-        return "api_documentation_route"
     if pattern_id == "html.form.v1":
         return "web_form_submission_not_handler_registration"
     if any(token in pattern_id for token in ("file_route", "route_definition")):
@@ -166,7 +167,11 @@ def is_route_query_family(pattern_id: str) -> bool:
     )
 
 
-def fixture_inputs(fixture_root: Path, language_ids: set[str]) -> list[Path]:
+def fixture_inputs(
+    fixture_root: Path,
+    language_ids: set[str],
+    virtual_prefix: str = "",
+) -> list[tuple[Path, str]]:
     inputs = []
     for path in fixture_root.rglob("*"):
         if not path.is_file():
@@ -178,14 +183,15 @@ def fixture_inputs(fixture_root: Path, language_ids: set[str]) -> list[Path]:
             continue
         if any(part in {".git", "target", "node_modules"} for part in relative.parts):
             continue
-        inputs.append(path)
-    return sorted(inputs, key=lambda path: path.relative_to(fixture_root).as_posix())
+        relative = Path(virtual_prefix) / relative
+        inputs.append((path, relative.as_posix()))
+    return sorted(inputs, key=lambda item: item[1])
 
 
-def fixture_tree_digest(paths: list[Path], fixture_root: Path) -> str:
+def fixture_tree_digest(paths: list[tuple[Path, str]]) -> str:
     digest = hashlib.sha256()
-    for path in paths:
-        relative = path.relative_to(fixture_root).as_posix().encode("utf-8")
+    for path, virtual_path in sorted(paths, key=lambda item: item[1]):
+        relative = virtual_path.encode("utf-8")
         contents = path.read_bytes()
         digest.update(len(relative).to_bytes(8, "big"))
         digest.update(relative)
@@ -196,14 +202,13 @@ def fixture_tree_digest(paths: list[Path], fixture_root: Path) -> str:
 
 def stage_and_extract(
     binary: Path,
-    fixture_root: Path,
-    inputs: list[Path],
+    inputs: list[tuple[Path, str]],
     temp_root: Path,
 ) -> tuple[dict[str, Any], Path]:
     source_root = temp_root / "fixture-source"
     source_root.mkdir()
-    for path in inputs:
-        destination = source_root / path.relative_to(fixture_root)
+    for path, virtual_path in inputs:
+        destination = source_root / virtual_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
     db_path = temp_root / "fixture-facts.db"
@@ -317,6 +322,7 @@ def annotation_scope_candidates(
 ) -> dict[str, dict[str, Any]]:
     candidates: dict[str, dict[str, Any]] = {}
     for language, rows in symbols_by_language.items():
+        symbol_names = {row["symbol_id"]: row["name"] for row in rows}
         all_symbols: dict[tuple[str, str, str], dict[str, Any]] = {}
         examples: dict[tuple[str, str, str], dict[tuple[str, str], dict[str, Any]]] = defaultdict(dict)
         for row in rows:
@@ -354,12 +360,7 @@ def annotation_scope_candidates(
             for symbol_id in symbol_ids:
                 for marker in per_symbol_markers.get((scope, symbol_id), set()):
                     marker_symbols[marker].add(symbol_id)
-                    name = next(
-                        row["name"]
-                        for row in rows
-                        if row["symbol_id"] == symbol_id
-                    )
-                    marker_names[marker].append(name)
+                    marker_names[marker].append(symbol_names[symbol_id])
             for marker, marked_symbols in marker_symbols.items():
                 if len(marked_symbols) < 3:
                     continue
@@ -371,6 +372,11 @@ def annotation_scope_candidates(
                         "comparable_sibling_count": len(symbol_ids),
                         "unanimous": len(marked_symbols) == len(symbol_ids),
                         "marked_peer_names": sorted(set(marker_names[marker]))[:4],
+                        "source_kind": (
+                            "local_probe"
+                            if example["path"].startswith("annotation-probes/")
+                            else "julie_fixture"
+                        ),
                     }
                 )
         if eligible:
@@ -460,8 +466,9 @@ def pattern_record(pattern: dict[str, Any], evidence: dict[str, Any]) -> dict[st
         "observed_rows": observed_total,
         "observed_files": observed_file_total,
         "observed_by_language": {
-            language: observed[language] for language in sorted(observed)
+            language: observed[language]["rows"] for language in sorted(observed)
         },
+        "declares_verb_route_template_pair": {"verb", "route_template"} <= set(metadata),
     }
     registration_class = classify_registration_pattern(pattern)
     if registration_class:
@@ -564,14 +571,23 @@ def build_consumer_probe_plan(
     server_ids = sorted(
         pattern_id
         for pattern in patterns
-        if pattern["registration_class"] in server_registration_classes
+        if (
+            pattern["registration_class"] in server_registration_classes
+            or pattern.get("declares_verb_route_template_pair")
+        )
+        and pattern["registration_class"] != "api_documentation_route"
         for pattern_id in [pattern["pattern_id"]]
         if pattern["observed_rows"]
     )
     no_fixture_server_ids = sorted(
         pattern["pattern_id"]
         for pattern in patterns
-        if pattern["registration_class"] in server_registration_classes and not pattern["observed_rows"]
+        if (
+            pattern["registration_class"] in server_registration_classes
+            or pattern.get("declares_verb_route_template_pair")
+        )
+        and pattern["registration_class"] != "api_documentation_route"
+        and not pattern["observed_rows"]
     )
     excluded = {
         classification: sorted(pattern_ids)
@@ -641,11 +657,22 @@ def build_coverage(
     if len(language_ids) != len(language_rows):
         raise CoverageError("pinned language report contains duplicate language ids")
 
-    inputs = fixture_inputs(fixture_root, language_ids)
-    if not inputs:
+    julie_inputs = fixture_inputs(fixture_root, language_ids)
+    probe_root = code_kb_root / "evals" / "change-verification" / "coverage" / "annotation-probes"
+    probe_inputs = fixture_inputs(probe_root, language_ids, "annotation-probes")
+    inputs = julie_inputs + probe_inputs
+    if not julie_inputs:
         raise CoverageError(f"no Julie extraction fixture inputs found under {fixture_root}")
+    unrecognized_probe_paths = [
+        path.relative_to(probe_root).as_posix()
+        for path, virtual_path in probe_inputs
+        if virtual_path.startswith("annotation-probes/")
+        and virtual_path.split("/", 2)[1] not in language_ids
+    ]
+    if unrecognized_probe_paths:
+        raise CoverageError(f"local probe files use unsupported language directories: {unrecognized_probe_paths}")
     with tempfile.TemporaryDirectory(prefix="code-kb-verification-coverage-") as temp_dir:
-        scan, db_path = stage_and_extract(binary, fixture_root, inputs, Path(temp_dir))
+        scan, db_path = stage_and_extract(binary, inputs, Path(temp_dir))
         evidence = read_extraction_evidence(db_path)
         candidate_groups = annotation_scope_candidates(
             evidence["annotations_by_language"], evidence["symbols_by_language"]
@@ -661,7 +688,7 @@ def build_coverage(
         direct_patterns = [
             pattern
             for pattern in registration_patterns
-            if pattern["registration_class"] == "http_route_declares_verb_and_template"
+            if pattern.get("declares_verb_route_template_pair")
         ]
         probe_plan = build_consumer_probe_plan(language_inventory, registration_patterns, candidate_groups)
         declared_extractor_gaps = []
@@ -718,9 +745,9 @@ def build_coverage(
     other_registration_patterns = [
         pattern
         for pattern in registration_patterns
-        if pattern["registration_class"] != "http_route_declares_verb_and_template"
+        if not pattern.get("declares_verb_route_template_pair")
     ]
-    source_digest = fixture_tree_digest(inputs, fixture_root)
+    source_digest = fixture_tree_digest(inputs)
     non_indexed = evidence["non_indexed_files"]
     return {
         "schema_version": 1,
@@ -748,6 +775,7 @@ def build_coverage(
             "annotation_languages_with_fixture_emissions": len(annotation_observed_languages),
             "annotation_languages_with_three_marked_peers": len(annotation_peer_languages),
             "annotation_languages_missing_three_marked_peer_fixture": len(annotation_addition_gap_languages),
+            "local_annotation_probe_files": len(probe_inputs),
             "verb_and_route_template_patterns": len(direct_patterns),
             "languages_with_verb_and_route_template_patterns": len(direct_languages),
             "other_registration_candidates": len(other_registration_patterns),
@@ -778,7 +806,7 @@ def build_coverage(
             ),
         },
         "consumer_baseline": {
-            "code_kb_commit": git_revision(code_kb_root),
+            "code_kb_commit": CONSUMER_BASELINE_COMMIT,
             "annotations": {
                 "extractor_storage": "symbol_annotations",
                 "context_consumer": "crates/code-kb-core/src/queries.rs::find_sibling_conventions",
@@ -804,6 +832,9 @@ def build_coverage(
         "coverage_gaps": gaps,
         "fixture_extraction": {
             "julie_fixture_root": "julie-extractors/fixtures/extraction",
+            "julie_fixture_input_file_count": len(julie_inputs),
+            "local_annotation_probe_root": "evals/change-verification/coverage/annotation-probes",
+            "local_annotation_probe_file_count": len(probe_inputs),
             "input_file_count": len(inputs),
             "files_scanned": scanned_files,
             "files_failed": source_counts.get("files_failed", 0),

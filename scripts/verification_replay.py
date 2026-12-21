@@ -123,6 +123,23 @@ def validate_results(manifest: dict[str, Any], results: dict[str, Any]) -> None:
             raise ReplayError(f"{case_id} has no baseline record")
         if baseline["clean_check"].get("status") != "ok":
             raise ReplayError(f"{case_id} baseline check did not complete cleanly")
+        baseline_test = baseline.get("test")
+        if not isinstance(baseline_test, dict) or baseline_test.get("returncode") != 0:
+            raise ReplayError(f"{case_id} baseline tests did not pass")
+        checks = record.get("checks")
+        if not isinstance(checks, dict):
+            raise ReplayError(f"{case_id} is missing replay checks")
+        for key in ("text", "json", "blast_radius", "blast_radius_json", "context", "context_json"):
+            if not isinstance(checks.get(key), dict) or checks[key].get("returncode") != 0:
+                raise ReplayError(f"{case_id} is missing a successful {key} result")
+        if not isinstance(checks.get("mcp"), dict) or checks["mcp"].get("status") != "ok":
+            raise ReplayError(f"{case_id} is missing a successful MCP result")
+        if not isinstance(checks.get("fail_on_proven"), dict) or checks["fail_on_proven"].get("passed_expectation") is not True:
+            raise ReplayError(f"{case_id} did not meet its fail-on-proven expectation")
+        if not isinstance(checks.get("stop"), dict) or checks["stop"].get("ran") is not True or checks["stop"].get("passed_expectation") is not True:
+            raise ReplayError(f"{case_id} did not meet its Stop expectation")
+        if not isinstance(record.get("test"), dict) or record["test"].get("passed_expectation") is not True:
+            raise ReplayError(f"{case_id} did not meet its changed-test expectation")
         if not isinstance(record.get("result"), dict) or record["result"].get("status") != "complete":
             raise ReplayError(f"{case_id} is missing its completed result")
 

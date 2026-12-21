@@ -1,0 +1,33 @@
+{
+  "freeze_id": "cv-offline-v0-2026-12-21-a",
+  "created_utc": "2026-12-21 21:24 UTC",
+  "faults": 24,
+  "valid_diffs": 48,
+  "faults_per_family": 8,
+  "valid_diffs_per_family": 16,
+  "language_id_count": 4,
+  "families": [
+    "marker_removed",
+    "missing_convention",
+    "registration_removed"
+  ],
+  "expected_subjects_and_source_evidence": "private target/verification/offline/expected.json",
+  "baseline_guard": "private target/verification/offline/guard.expected.json",
+  "input_hash_manifest": "input.sha256",
+  "input_sha256": "134beb00d25a3dc413d10af6202f0d1063cc84a1e5be732d289389fd24b7bd96",
+  "initial_input_hash_manifest": "input-v0.sha256",
+  "initial_input_manifest_sha256": "f1d8c6bf510ba3056d6bc59ec43b414b289c40f92cc10960f0fb76f5dedb5ead",
+  "amendments": ["amendment-01.md", "amendment-02.md"],
+  "amendment_01_input_manifest": "input-amendment-01.sha256",
+  "amendment_01_input_manifest_sha256": "6860479c36b7a681aabe1ae154222a092c85aaa0fcf0a36333d41fc1080779a9",
+  "fault_patch_hashes_preserved": 24,
+  "primary_control_patch_hashes_preserved": 48,
+  "supplemental_valid_diffs_not_in_gate": 8,
+  "private_java_compiler": {
+    "artifact": "org.eclipse.jdt:ecj:3.38.0",
+    "sha256": "97c566b120009c203a2fc8b291f4a9adbc171cf1ccb70f06f6b4e1828c00ce8e",
+    "source": "https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar"
+  },
+  "baseline_code_kb_sha256": "724c9f5b728fba7a2272ea6169132a6aa68d7ca8d85f524b721123e0f7d4041e",
+  "pinned_julie_sha256": "1d1d8c8392b2846ef186a797fd84e01ee84149bd797ef672b30eb0c45ecdf077"
+}

@@ -54,7 +54,19 @@ class VerificationReplayTests(unittest.TestCase):
                     "id": case["id"],
                     "patch_sha256": case["patch_sha256"],
                     "confirmation_input_sha256": input_digest,
-                    "baseline": {"clean_check": {"status": "ok"}},
+                    "baseline": {"clean_check": {"status": "ok"}, "test": {"returncode": 0}},
+                    "checks": {
+                        "text": {"returncode": 0},
+                        "json": {"returncode": 0},
+                        "blast_radius": {"returncode": 0},
+                        "blast_radius_json": {"returncode": 0},
+                        "context": {"returncode": 0},
+                        "context_json": {"returncode": 0},
+                        "fail_on_proven": {"passed_expectation": True},
+                        "mcp": {"status": "ok"},
+                        "stop": {"ran": True, "passed_expectation": True},
+                    },
+                    "test": {"passed_expectation": True},
                     "result": {"status": "complete"},
                 }
             ],
@@ -136,6 +148,15 @@ class VerificationReplayTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("case id is not a safe short identifier", result.stderr)
+
+    def test_validation_rejects_a_failed_clean_test(self):
+        self.results["cases"][0]["baseline"]["test"]["returncode"] = 1
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("case-a baseline tests did not pass", result.stderr)
 
 
 if __name__ == "__main__":
