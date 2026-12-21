@@ -114,7 +114,7 @@ pub enum Command {
     Refs(RefsArgs),
     /// Predict downstream impact and which tests to run before or after changes.
     BlastRadius(BlastRadiusArgs),
-    /// Compare the diff with the session base (or --base, or HEAD) for shape changes and advisory evidence of removed contract markers. Findings include source evidence, linked tests and commands when available, and coverage limits; only proven stale shape sites affect Stop or --fail-on-proven.
+    /// Check shapes, markers, new members and HTTP registrations against --base, the session base or HEAD. Advisory findings never trigger --fail-on-proven.
     Check(CheckArgs),
     /// Alias for blast-radius.
     Impact(BlastRadiusArgs),

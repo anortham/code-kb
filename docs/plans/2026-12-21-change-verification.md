@@ -1,6 +1,6 @@
 # Make code-kb catch missed changes
 
-**Implementation plan · 21 December 2026 · Proposed for review**
+**Implementation plan · 21 December 2026 · Milestone 1 requested**
 
 An agent should be able to edit normally, then learn **what changed, which consumer it may have missed, and which test would check that concern**. A routine edit should cost no extra navigation calls. Keep all seven tools available for investigation.
 
@@ -24,7 +24,7 @@ The evidence establishes a change worth checking. Only the test run establishes 
 | 3 · [Follow framework bindings](#3-follow-framework-bindings) | Explain which Razor consumers and HTTP tests rely on a changed contract | Develop the missing syntax facts in Julie. Require source-backed matches, valid controls and a verified pin before enabling them. |
 | 4 · [Expand selectively](#4-expand-selectively) | More kinds of missed changes where replay shows demand | Rank by additional failures caught per false alert. |
 
-**Scope and authority.** The owner endorsed the direction and requested a plan. Delivery choices, thresholds and rollout below are proposals. This document authorizes no implementation, model campaign, installation change, push or release. The first implementation batch is V0–V2. It can land independently of automatic delivery and extractor publication.
+**Scope and authority.** The owner requested milestone 1 (V0–V2). Automatic delivery, agent comparisons, installation changes, extractor publication and later milestones remain proposals. The [frozen protocol](../../evals/change-verification/protocol.md) sets the decision rule for the explicit checks.
 
 **Spec.** The [design contract](#design-contract) and [evaluation protocol](2026-12-21-verification-evaluation.md) travel together. The baseline is code-kb 3.1.0 at `e92c126` with Julie 3.14.0 at `54051873`. Recheck versions and worktrees before execution.
 

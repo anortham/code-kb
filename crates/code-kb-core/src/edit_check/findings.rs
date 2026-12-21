@@ -1,4 +1,6 @@
 //! Advisory evidence for explicit diff checks. These findings never participate in Stop.
+mod conventions;
+
 use super::{
     Budget, ComparedFile, Detector, EditCheck, FoundTests, Row, SiteLister, WalkedTests,
     file_is_indexed,
@@ -73,6 +75,7 @@ pub(super) struct Advisories<'a, 'db> {
     pub slots: usize,
     pub lister: &'a SiteLister<'db>,
     pub stale: &'a HashSet<String>,
+    pub files_complete: bool,
 }
 
 struct Candidate<'a> {
@@ -102,7 +105,27 @@ impl Advisories<'_, '_> {
         }
         let files = self.comparable_files(detector, compared, check);
         let mut candidates = Vec::new();
+        let moves_known = self.files_complete && files.len() == check.files_changed;
+        let mut history = moves_known.then(|| conventions::History::new(&files));
+        if !moves_known {
+            check.cuts.push("The diff is incomplete. Potential moves prevent checking additions and HTTP registrations.".into());
+        }
         let mut findings = Vec::new();
+        if moves_known && !self.budget.spent() {
+            let changed: Vec<_> = files.iter().map(|file| &file.changed).collect();
+            match super::registrations::removed(
+                detector,
+                &changed,
+                self.budget,
+                &mut check.cuts,
+                self.slots,
+            ) {
+                Ok(routes) => findings = routes,
+                Err(error) => check
+                    .cuts
+                    .push(format!("HTTP registrations could not be compared: {error}")),
+            }
+        }
         if has_table(&detector.base.conn, "symbol_annotations")
             && has_table(detector.conn, "symbol_annotations")
         {
@@ -113,9 +136,14 @@ impl Advisories<'_, '_> {
                         .push(self.budget.cut("all markers were compared"));
                     break;
                 }
-                if let Err(error) =
-                    marker_changes(detector, file, &mut candidates, self, &mut check.cuts)
-                {
+                if let Err(error) = marker_changes(
+                    detector,
+                    file,
+                    &mut candidates,
+                    history.as_mut(),
+                    self,
+                    &mut check.cuts,
+                ) {
                     check.cuts.push(format!(
                         "Could not compare annotations in {}: {error}",
                         file.changed.path
@@ -133,10 +161,29 @@ impl Advisories<'_, '_> {
                 "The annotation table is unavailable. Marker changes could not be checked.".into(),
             );
         }
+        let hints = history.map(|history| history.hints).unwrap_or_default();
+        if candidates.len() <= self.slots
+            && candidates.len() + hints.len() + findings.len() > self.slots
+        {
+            check
+                .cuts
+                .push("The changed-symbol limit cut the advisory checks.".into());
+        }
+        findings.truncate(self.slots.saturating_sub(candidates.len()));
+        for route in &findings {
+            found.paths.push(route.path.clone());
+        }
+        if !findings.is_empty() {
+            found.failures.push(
+                "HTTP clients and tests may reach these registrations through framework dispatch"
+                    .into(),
+            );
+        }
+        candidates.extend(hints);
         for Candidate {
             mut finding,
             target,
-        } in candidates.into_iter().take(self.slots)
+        } in candidates.into_iter().take(self.slots - findings.len())
         {
             if self.budget.spent() {
                 check
@@ -150,7 +197,9 @@ impl Advisories<'_, '_> {
         findings.sort_by_key(|finding| {
             (
                 finding.kind == FindingKind::MissingConvention,
-                finding.tests.is_empty() && finding.evidence.len() < 2,
+                finding.tests.is_empty()
+                    && (finding.kind == FindingKind::RegistrationRemoved
+                        || finding.evidence.len() < 2),
             )
         });
         findings
@@ -278,9 +327,13 @@ impl Advisories<'_, '_> {
             ));
         }
         if seen.is_empty() {
-            let reason = format!("no test tied to {} by indexed references", finding.subject);
-            finding.coverage.push(reason.clone());
-            found.failures.push(reason);
+            const MISSING: &str = "some findings have no test linked by indexed references";
+            if !found.failures.iter().any(|reason| reason == MISSING) {
+                found.failures.push(MISSING.into());
+            }
+            finding
+                .coverage
+                .push("Framework dispatch and unindexed tests may be missing.".into());
         }
         found.add_change(Vec::new(), direct, WalkedTests::default(), walked);
     }
@@ -333,9 +386,9 @@ fn add_evidence(finding: &mut Finding, report: &ReferenceReport) {
         });
     }
     if report.counts.unresolved > 0 {
-        finding
-            .coverage
-            .push(format!("{} unresolved sites.", report.counts.unresolved));
+        let count = report.counts.unresolved;
+        let noun = if count == 1 { "site" } else { "sites" };
+        finding.coverage.push(format!("{count} unresolved {noun}."));
     }
     if let Some(gap) = &report.coverage_gap {
         finding.coverage.push(format!(
@@ -415,6 +468,47 @@ fn marker_name(marker: &Marker, name: &str, language: &str) -> Option<String> {
             _ => name.to_owned(),
         },
     })
+}
+
+impl Marker {
+    fn routing_name(&self) -> bool {
+        let last = self.key.rsplit('.').next().unwrap_or_default();
+        matches!(
+            last.to_ascii_lowercase().as_str(),
+            "route"
+                | "api_route"
+                | "requestmapping"
+                | "get"
+                | "post"
+                | "put"
+                | "delete"
+                | "patch"
+                | "options"
+                | "head"
+                | "getmapping"
+                | "postmapping"
+                | "putmapping"
+                | "deletemapping"
+                | "patchmapping"
+                | "httpget"
+                | "httppost"
+                | "httpput"
+                | "httpdelete"
+                | "httppatch"
+                | "httpoptions"
+                | "httphead"
+        )
+    }
+}
+
+fn registers_route(conn: &Connection, symbol: &Symbol) -> Result<bool, QueryError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM structural_facts WHERE containing_symbol_id=?1
+            AND json_extract(metadata_json, '$.verb') IS NOT NULL
+            AND json_extract(metadata_json, '$.route_template') IS NOT NULL)",
+        [&symbol.symbol_id],
+        |row| row.get(0),
+    )?)
 }
 
 fn contract_marker(language: &str, marker: &Marker) -> bool {
@@ -518,6 +612,7 @@ fn marker_changes<'a>(
     detector: &Detector<'_>,
     file: &'a ComparedFile,
     out: &mut Vec<Candidate<'a>>,
+    history: Option<&mut conventions::History<'a>>,
     pass: &Advisories<'_, '_>,
     cuts: &mut Vec<String>,
 ) -> Result<(), QueryError> {
@@ -542,6 +637,19 @@ fn marker_changes<'a>(
     };
     let old_rows = unique_rows(&file.before);
     let new_rows = unique_rows(&file.after);
+    if let Some(history) = history {
+        history.compare(
+            file,
+            conventions::Sides {
+                old: &old_rows,
+                new: &new_rows,
+                before: &before,
+                after: &after,
+            },
+            pass.budget,
+            pass.slots,
+        );
+    }
     for old in &file.before {
         if pass.budget.spent() {
             cuts.push(pass.budget.cut("all markers were compared"));
@@ -575,6 +683,9 @@ fn marker_changes<'a>(
         let mut coverage = Vec::new();
         for (marker, name) in was {
             if now.is_some_and(|current| current.contains_key(marker)) {
+                continue;
+            }
+            if marker.routing_name() && registers_route(&detector.base.conn, &old.symbol)? {
                 continue;
             }
             if !contract_marker(&old.symbol.language, marker) {

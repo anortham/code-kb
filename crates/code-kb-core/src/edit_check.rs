@@ -10,6 +10,7 @@ mod binding;
 mod fields;
 mod findings;
 mod git;
+mod registrations;
 mod session;
 mod signatures;
 
@@ -432,6 +433,7 @@ impl PendingCheck {
             walk_tests,
             ..
         } = self;
+        let files_complete = files_cut.is_none();
         let mut check = EditCheck {
             rev: base.rev.clone(),
             source: base.source,
@@ -554,6 +556,7 @@ impl PendingCheck {
                 slots: limits.symbols.saturating_sub(total),
                 lister: &lister,
                 stale: &stale,
+                files_complete,
             }
             .collect(&detector, &compared, &mut check, &mut found)
         } else {

@@ -7046,7 +7046,7 @@ pub(crate) fn matches_family(pattern_id: &str, rule: &str) -> bool {
     }
 }
 
-fn family_clause(column: &str, families: &[&str]) -> String {
+pub(crate) fn family_clause(column: &str, families: &[&str]) -> String {
     let alternatives: Vec<String> = families
         .iter()
         .map(|rule| {

@@ -765,6 +765,9 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   `module_tests_incomplete` and contributes to the count beyond a shallower depth.
 - Explicit checks return a flattened `VerificationReport`. Keep `findings` separate from `changes`.
   Report lost contract markers from uniquely paired declarations even without a shape change.
+  For an addition require three or more comparable peers with the same marker on both sides.
+  Compare HTTP registrations across the changed files by scope, method and effective path.
+  A lost registration alone cannot establish endpoint absence or identify a client by URL.
   Prefer direct tests and retain reference labels, evidence locations, revision sides and coverage
   limits. Show three advisory findings by default. Shape checks have priority under the shared
   budgets. Keep `EditCheck`, `ShapeChange`, `SessionState` and the shape-only Stop path compatible.

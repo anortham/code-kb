@@ -518,8 +518,11 @@ Not checked: calls inside macro arguments, callback invocation contracts. Indexe
 
 The explicit check also catches lost contract markers. For example, remove `[Parameter]` from
 a Blazor property and it can point to the property and the test that sets it even though
-the property type stayed the same. These [advisories](docs/edit-check.md#advisory-findings)
-appear in `findings` in JSON. They never block Stop or change the CLI exit code.
+the property type stayed the same. It can also flag a new method missing a marker shared by
+all three or more comparable peers, or a route that lost POST while keeping GET.
+These [advisories](docs/edit-check.md#advisory-findings) appear in `findings` in JSON.
+They never block Stop or change the CLI exit code. A removed registration tells you
+where to check. Other files may still serve the endpoint.
 
 - `code-kb hook SessionStart` records the session base in
   `<project>/.code-kb/sessions/<session_id>.json`, also when the project has no index yet. That

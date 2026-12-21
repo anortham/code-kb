@@ -2986,6 +2986,10 @@ pub const STOP_SITES_LISTED: usize = 15;
 /// The post-edit answer: the base, each symbol whose shape changed with its sites split by
 /// whether the diff reached them, the tests to run, and the blind spots of the index.
 pub fn format_edit_check(check: &EditCheck) -> String {
+    render_edit_check(check, false)
+}
+
+fn render_edit_check(check: &EditCheck, has_advisories: bool) -> String {
     let source = match check.source {
         BaseSource::Given => "given",
         BaseSource::Session => "session base",
@@ -3049,7 +3053,7 @@ pub fn format_edit_check(check: &EditCheck) -> String {
         }
         out.push('\n');
     }
-    push_tests_incomplete(&mut out, check);
+    push_tests_incomplete(&mut out, check, has_advisories);
     out.push_str(
         "Not checked: calls inside macro arguments, callback invocation contracts. Indexed callable values are advisory dependencies.\n",
     );
@@ -3058,6 +3062,15 @@ pub fn format_edit_check(check: &EditCheck) -> String {
 
 /// Format one offset window for each folded edit-check section.
 pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) -> String {
+    render_edit_check_page(check, offset, limit, false)
+}
+
+fn render_edit_check_page(
+    check: &EditCheck,
+    offset: usize,
+    limit: usize,
+    has_advisories: bool,
+) -> String {
     if let Some(error) = invalid_page_window(offset, limit) {
         return error;
     }
@@ -3065,7 +3078,7 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
         return ZERO_LIMIT_NOTICE.to_string();
     }
     if check.changes.is_empty() || (offset == 0 && limit == DEFAULT_EDIT_PAGE_SIZE) {
-        return format_edit_check(check);
+        return render_edit_check(check, has_advisories);
     }
     let source = match check.source {
         BaseSource::Given => "given",
@@ -3123,7 +3136,7 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
             out.push('\n');
         }
     }
-    push_tests_incomplete(&mut out, check);
+    push_tests_incomplete(&mut out, check, has_advisories);
     out.push_str(
         "Not checked: calls inside macro arguments, callback invocation contracts. Indexed callable values are advisory dependencies.\n",
     );
@@ -3132,8 +3145,8 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
 
 /// Formats the full post-edit answer with bounded advisory findings.
 pub fn format_verification_report(report: &VerificationReport) -> String {
-    let mut out = format_edit_check(&report.check);
-    push_empty_shape_guidance(&mut out, report, 0, DEFAULT_VERIFICATION_FINDINGS);
+    let mut out = render_edit_check(&report.check, !report.findings.is_empty());
+    push_empty_shape_guidance(&mut out, report);
     push_verification_findings(&mut out, &report.findings, 0, DEFAULT_VERIFICATION_FINDINGS);
     out
 }
@@ -3150,8 +3163,8 @@ pub fn format_verification_report_page(
     if limit == 0 {
         return ZERO_LIMIT_NOTICE.to_string();
     }
-    let mut out = format_edit_check_page(&report.check, offset, limit);
-    push_empty_shape_guidance(&mut out, report, offset, limit);
+    let mut out = render_edit_check_page(&report.check, offset, limit, !report.findings.is_empty());
+    push_empty_shape_guidance(&mut out, report);
     push_verification_findings(&mut out, &report.findings, offset, limit);
     out
 }
@@ -3160,57 +3173,19 @@ const DEFAULT_VERIFICATION_FINDINGS: usize = 3;
 const VERIFICATION_EVIDENCE_LISTED: usize = 4;
 const VERIFICATION_TESTS_LISTED: usize = 3;
 
-fn push_empty_shape_guidance(
-    out: &mut String,
-    report: &VerificationReport,
-    offset: usize,
-    limit: usize,
-) {
-    if !report.check.changes.is_empty() {
+fn push_empty_shape_guidance(out: &mut String, report: &VerificationReport) {
+    let check = &report.check;
+    if !check.changes.is_empty() {
         return;
     }
-    if !report.check.tests_incomplete.is_empty() {
-        let (start, end) = page_bounds(report.findings.len(), offset, limit);
-        let visible: HashSet<&str> = report.findings[start..end]
-            .iter()
-            .map(|finding| finding.subject.as_str())
-            .collect();
-        let hidden: Vec<&str> = report
-            .findings
-            .iter()
-            .filter(|finding| !visible.contains(finding.subject.as_str()))
-            .map(|finding| finding.subject.as_str())
-            .collect();
-        let reasons: Vec<&str> = report
-            .check
-            .tests_incomplete
-            .iter()
-            .map(String::as_str)
-            .filter(|reason| !hidden.iter().any(|subject| reason.contains(subject)))
-            .collect();
-        if reasons.is_empty() && !hidden.is_empty() {
-            out.push_str("Test coverage may be incomplete for findings outside this page. ");
+    push_tests_incomplete(out, check, true);
+    if report.findings.is_empty() && check.cuts.is_empty() && check.tests_incomplete.is_empty() {
+        if check.files_changed == 0 {
+            out.push_str("Scope checked: no changed files in the indexed scope.\n");
         } else {
             out.push_str(&format!(
-                "Test coverage may be incomplete: {}. ",
-                on_one_line(&reasons.join("; "))
-            ));
-        }
-        match &report.check.broader_test_command {
-            Some(command) => out.push_str(&format!(
-                "Broader test command: `{}`\n",
-                on_one_line(command)
-            )),
-            None => out.push_str("Run the full test suite.\n"),
-        }
-    }
-    if report.findings.is_empty() && report.check.cuts.is_empty() {
-        if report.check.files_changed == 0 {
-            out.push_str("Scope checked: no changed files were found.\n");
-        } else {
-            out.push_str(&format!(
-                "Scope checked: {} changed files with available indexed symbol and marker facts; no verification findings were identified.\n",
-                report.check.files_changed
+                "Checked indexed declarations, markers and HTTP facts in {} changed {}. No advisory findings.\n",
+                check.files_changed, plural(check.files_changed,"file")
             ));
         }
     }
@@ -3295,14 +3270,7 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
     if tests_shown > 0 {
         out.push_str("    Tests to run (not run by this check):\n");
     } else {
-        let evidence_scope = if finding.coverage.is_empty() {
-            "available"
-        } else {
-            "available, possibly incomplete"
-        };
-        out.push_str(&format!(
-            "    Tests to run: none linked by the {evidence_scope} evidence; no test was run.\n"
-        ));
+        out.push_str("    No linked test in this evidence (no test was run).\n");
     }
     for test in &finding.tests[..tests_shown] {
         let reason = test
@@ -3335,12 +3303,12 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
             .iter()
             .map(|row| on_one_line(row))
             .collect::<Vec<_>>()
-            .join("; ");
+            .join(" ");
         let more = finding.coverage.len() - coverage_shown;
         let folded = if more == 0 {
             String::new()
         } else {
-            format!("; {more} more coverage limits")
+            format!(" {more} more coverage limits")
         };
         out.push_str(&format!("    Coverage limits: {coverage}{folded}\n"));
     }
@@ -3371,16 +3339,21 @@ fn test_place(test: &CallingTest) -> String {
     )
 }
 
-fn push_tests_incomplete(out: &mut String, check: &EditCheck) {
+fn push_tests_incomplete(out: &mut String, check: &EditCheck, has_advisories: bool) {
     if check.tests_incomplete.is_empty() {
         return;
     }
-    let lead = if check.tests.is_empty() && check.tests_without_command.is_empty() {
+    let lead = if has_advisories {
+        "Test coverage may be incomplete"
+    } else if check.tests.is_empty() && check.tests_without_command.is_empty() {
         "No test reaches the changed symbols through the index"
     } else {
         "Tests to run may be incomplete"
     };
-    out.push_str(&format!("{lead}: {}. ", check.tests_incomplete.join("; ")));
+    out.push_str(&format!(
+        "{lead}: {}. ",
+        on_one_line(&check.tests_incomplete.join("; "))
+    ));
     match &check.broader_test_command {
         Some(command) => out.push_str(&format!("Broader test command: `{command}`\n")),
         None => out.push_str("Run the full test suite.\n"),

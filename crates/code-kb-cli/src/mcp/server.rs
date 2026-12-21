@@ -563,7 +563,7 @@ impl McpServer {
             },
             Tool {
                 name: "check_edit".to_string(),
-                description: "After you edit: compares symbol shapes and reports advisory evidence for removed contract markers, with source evidence, up to 3 related tests, and coverage limits per finding. Only proven stale shape sites affect the Stop hook or --fail-on-proven. Run it before you say a change is done. Text pages use 12 shape rows and show 3 findings by default; page with offset and limit (at most 200, offset may exceed 200). Each call reads the current index; keep the same project_root and base, and restart at offset 0 after index changes.".to_string(),
+                description: "After you edit, compare the working tree with base, the session base or HEAD. Find stale callers, lost markers and HTTP registrations, and new members missing a shared convention. Findings show evidence and suggested tests and never block Stop. Run it before you say a change is done. Text shows 12 rows per shape section and 3 findings by default. The page limit is 200. The offset may exceed 200. Keep project_root and base fixed and restart at offset 0 after index changes.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {

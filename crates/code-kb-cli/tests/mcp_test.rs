@@ -3393,7 +3393,7 @@ fn test_mcp_check_edit_is_described_and_takes_an_optional_base() {
 
     assert_eq!(
         check["description"],
-        "After you edit: compares symbol shapes and reports advisory evidence for removed contract markers, with source evidence, up to 3 related tests, and coverage limits per finding. Only proven stale shape sites affect the Stop hook or --fail-on-proven. Run it before you say a change is done. Text pages use 12 shape rows and show 3 findings by default; page with offset and limit (at most 200, offset may exceed 200). Each call reads the current index; keep the same project_root and base, and restart at offset 0 after index changes."
+        "After you edit, compare the working tree with base, the session base or HEAD. Find stale callers, lost markers and HTTP registrations, and new members missing a shared convention. Findings show evidence and suggested tests and never block Stop. Run it before you say a change is done. Text shows 12 rows per shape section and 3 findings by default. The page limit is 200. The offset may exceed 200. Keep project_root and base fixed and restart at offset 0 after index changes."
     );
     let properties = check["inputSchema"]["properties"].as_object().unwrap();
     let mut names: Vec<&str> = properties.keys().map(String::as_str).collect();
@@ -3438,6 +3438,43 @@ fn mcp_check_edit_keeps_findings_on_empty_and_paged_shape_reports() {
     assert!(result_text(&page).contains(last_subject), "{page}");
     assert!(result_text(&page).contains("no test was run"), "{page}");
     session.finish();
+}
+
+#[test]
+fn route_loss_and_new_member_hint_match_across_explicit_checks_and_do_not_block() {
+    let repo = code_kb_core::safe_tempdir();
+    let root = repo.path();
+    let api = "from flask import Flask\napp = Flask(__name__)\n@app.route('/preferences', methods=['GET', 'POST'])\ndef prefs(): return 'ok'\n";
+    let peers = "class Options {\n    [Pure] public int One() => 1;\n    [Pure] public int Two() => 2;\n    [Pure] public int Three() => 3;\n}\n";
+    git_in(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("api.py"), api).unwrap();
+    std::fs::write(root.join("Options.cs"), peers).unwrap();
+    git_in(root, &["add", "."]);
+    git_in(root, &["commit", "-q", "-m", "base"]);
+    std::fs::write(root.join("api.py"), api.replace(", 'POST'", "")).unwrap();
+    std::fs::write(
+        root.join("Options.cs"),
+        peers.replace('}', "    public int Four() => 4;\n}"),
+    )
+    .unwrap();
+
+    let output = verification::run_cli(root, &["--json", "check", "--fail-on-proven"]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{report:#}");
+    assert_eq!(findings[0]["kind"], "registration_removed");
+    assert_eq!(findings[0]["before"], "POST /preferences");
+    assert_eq!(findings[1]["kind"], "missing_convention");
+    assert_eq!(findings[1]["subject"], "Options.Four");
+    let cli = cli_stdout(root, &["check"]);
+    let mut session = McpSession::start(serve_command(root));
+    let result = session.call("check_edit", json!({"project_root": root}));
+    session.finish();
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(result_text(&result), cli);
+    assert!(cli.contains("3 of 3") && cli.contains("[Pure]"), "{cli}");
+    assert_eq!(verification::stop_output(root), "");
 }
 
 fn git_in(root: &Path, args: &[&str]) -> String {
