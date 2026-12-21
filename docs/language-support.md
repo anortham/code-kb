@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.13.0 with 42 language IDs.
+3.14.0 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -122,6 +122,14 @@ re-exports, dynamically loaded modules and aliases can be missed. It uses up
 to 500 ms of the time remaining after the file's direct reports. It checks up
 to 12 constructors, 256 construction sites per owner and 24 module objects.
 An early stop sets `module_tests_incomplete` and warns in the text answer.
+
+## Julie 3.14 schema v9
+
+[Julie 3.14.0](https://github.com/anortham/julie-extractors/releases/tag/v3.14.0)
+advances SQLite artifact schema 8 to schema 9 while keeping extraction contract
+4, the 42 language IDs, capability flags, and extracted fact rows unchanged.
+Writes against a schema 8 artifact return `schema_migration_required` (exit 3),
+which triggers `code-kb`'s existing version guard and fresh-file rebuild path.
 
 ## Julie 3.13 .NET coverage
 

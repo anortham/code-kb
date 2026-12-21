@@ -1337,8 +1337,8 @@ fn symbol_ids_select_same_parent_cpp_overloads_across_read_tools() {
             |row| row.get(0),
         )
         .unwrap();
-    conn.execute("INSERT INTO relationships (reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence) SELECT ?1, file_id, ?2, ?3, 'calls', 'src/overloads.cpp', 2, 0, 1.0 FROM symbols WHERE symbol_id = ?2", rusqlite::params!["resolved-first", first, ids[0]]).unwrap();
-    conn.execute("INSERT INTO relationships (reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence) SELECT ?1, file_id, ?2, ?3, 'calls', 'src/overloads.cpp', 3, 0, 1.0 FROM symbols WHERE symbol_id = ?2", rusqlite::params!["resolved-second", second, ids[1]]).unwrap();
+    conn.execute("INSERT INTO relationships (relationship_id, reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence) SELECT ?1, ?1, file_id, ?2, ?3, 'calls', 'src/overloads.cpp', 2, 0, 1.0 FROM symbols WHERE symbol_id = ?2", rusqlite::params!["resolved-first", first, ids[0]]).unwrap();
+    conn.execute("INSERT INTO relationships (relationship_id, reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence) SELECT ?1, ?1, file_id, ?2, ?3, 'calls', 'src/overloads.cpp', 3, 0, 1.0 FROM symbols WHERE symbol_id = ?2", rusqlite::params!["resolved-second", second, ids[1]]).unwrap();
     drop(conn);
     let bodies: Vec<String> = ids
         .iter()

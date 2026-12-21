@@ -649,8 +649,8 @@ fn context_slice_and_blast_radius_classify_unflagged_test_paths_the_same() {
     .unwrap();
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     conn.execute(
-        "INSERT INTO relationships (reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence)
-         SELECT 'forced-test-path-call', test.file_id, test.symbol_id, target.symbol_id, 'calls', test.path, test.start_line, 0, 1.0
+        "INSERT INTO relationships (relationship_id, reference_site_id, file_id, from_symbol_id, to_symbol_id, kind, path, start_line, start_column, confidence)
+         SELECT 'forced-test-path-call', 'forced-test-path-call', test.file_id, test.symbol_id, target.symbol_id, 'calls', test.path, test.start_line, 0, 1.0
          FROM symbols test CROSS JOIN symbols target
          WHERE test.name = 'test_calculate_price' AND target.name = 'calculate_price'",
         [],

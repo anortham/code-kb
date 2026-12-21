@@ -147,7 +147,50 @@ pub fn local_variable_predicate(alias: &str) -> String {
 
 /// Identifies the rule the FTS content was built under. A stored marker that differs from this
 /// value means the index predates the rule and must be repopulated once.
-const FTS_RULE: &str = "exclude-locals-v1+names-trigram-v1";
+const FTS_RULE: &str = "exclude-locals-v2+names-trigram-v1";
+
+struct FtsBuildPragmaGuard<'a> {
+    conn: &'a Connection,
+    active: std::cell::Cell<bool>,
+}
+
+impl<'a> FtsBuildPragmaGuard<'a> {
+    fn new(conn: &'a Connection) -> Self {
+        Self {
+            conn,
+            active: std::cell::Cell::new(false),
+        }
+    }
+
+    fn enable_index_build(&self) {
+        self.active.set(true);
+        let _ = self
+            .conn
+            .execute_batch("PRAGMA temp_store = MEMORY; PRAGMA threads = 4;");
+    }
+
+    fn enable_bulk_cache(&self) {
+        self.active.set(true);
+        let _ = self.conn.execute_batch(
+            "PRAGMA cache_size = -32768;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA threads = 4;",
+        );
+    }
+}
+
+impl Drop for FtsBuildPragmaGuard<'_> {
+    fn drop(&mut self) {
+        if self.active.get() {
+            let _ = self.conn.execute_batch(
+                "DROP TABLE IF EXISTS temp._code_kb_local_rowids;
+                 PRAGMA cache_size = -2000;
+                 PRAGMA temp_store = DEFAULT;
+                 PRAGMA threads = 0;",
+            );
+        }
+    }
+}
 
 fn stored_fts_rule(conn: &Connection) -> Option<String> {
     conn.query_row(
@@ -213,6 +256,11 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
         return Ok(());
     }
 
+    let pragma_guard = FtsBuildPragmaGuard::new(conn);
+    if !fts_index_is_ready(conn) {
+        pragma_guard.enable_index_build();
+    }
+
     if conn.query_row(
         "SELECT count(*) = 2 FROM pragma_table_info('type_facts')
          WHERE name IN ('resolved_type', 'symbol_id')",
@@ -260,7 +308,10 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
         return Ok(());
     }
 
-    let is_local = local_variable_predicate("s");
+    // Use a temporary larger page cache and in-memory temp B-trees during the one-time FTS bulk
+    // build; `pragma_guard` restores defaults on every exit path so retained memory stays low.
+    pragma_guard.enable_bulk_cache();
+
     let new_is_local = local_variable_predicate("new");
     let child_is_local = local_variable_predicate("c");
     let already_indexed = "EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = old.rowid)";
@@ -298,7 +349,8 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
             INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
             SELECT 'delete', c.rowid, c.name, c.signature, c.doc_comment
             FROM symbols c
-            WHERE new.kind IN ('function', 'method', 'constructor')
+            WHERE (new.kind IN ('function', 'method', 'constructor')
+                   OR (new.kind = 'variable' AND {new_is_local}))
               AND c.path = new.path
               AND c.kind = 'variable'
               AND {child_is_local}
@@ -306,7 +358,8 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
             INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
             SELECT 'delete', c.rowid, c.name
             FROM symbols c
-            WHERE new.kind IN ('function', 'method', 'constructor')
+            WHERE (new.kind IN ('function', 'method', 'constructor')
+                   OR (new.kind = 'variable' AND {new_is_local}))
               AND c.path = new.path
               AND c.kind = 'variable'
               AND {child_is_local}
@@ -335,17 +388,64 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
             INSERT INTO symbol_names_tri(rowid, name)
             SELECT new.rowid, new.name
             WHERE NOT {new_is_local};
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
+            SELECT 'delete', c.rowid, c.name, c.signature, c.doc_comment
+            FROM symbols c
+            WHERE (old.parent_symbol_id IS NOT new.parent_symbol_id OR old.kind IS NOT new.kind)
+              AND (new.kind IN ('function', 'method', 'constructor')
+                   OR (new.kind = 'variable' AND {new_is_local}))
+              AND c.path = new.path
+              AND c.kind = 'variable'
+              AND {child_is_local}
+              AND EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = c.rowid);
+            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
+            SELECT 'delete', c.rowid, c.name
+            FROM symbols c
+            WHERE (old.parent_symbol_id IS NOT new.parent_symbol_id OR old.kind IS NOT new.kind)
+              AND (new.kind IN ('function', 'method', 'constructor')
+                   OR (new.kind = 'variable' AND {new_is_local}))
+              AND c.path = new.path
+              AND c.kind = 'variable'
+              AND {child_is_local}
+              AND EXISTS (SELECT 1 FROM symbol_names_tri_docsize d WHERE d.id = c.rowid);
         END;
 
         INSERT INTO symbols_fts(symbols_fts) VALUES('delete-all');
         INSERT INTO symbol_names_tri(symbol_names_tri) VALUES('delete-all');
 
+        INSERT INTO symbols_fts(symbols_fts, rank) VALUES('automerge', 0);
+        INSERT INTO symbol_names_tri(symbol_names_tri, rank) VALUES('automerge', 0);
+
+        CREATE TEMP TABLE IF NOT EXISTS _code_kb_local_rowids(id INTEGER PRIMARY KEY);
+        DELETE FROM _code_kb_local_rowids;
+        WITH RECURSIVE lv(symbol_id, rowid) AS (
+            SELECT s.symbol_id, s.rowid
+            FROM symbols p
+            CROSS JOIN symbols s ON s.parent_symbol_id = p.symbol_id
+            WHERE p.kind IN ('function', 'method', 'constructor')
+              AND s.kind = 'variable'
+            UNION
+            SELECT s.symbol_id, s.rowid
+            FROM lv
+            JOIN symbols s ON s.parent_symbol_id = lv.symbol_id
+            WHERE s.kind = 'variable'
+        )
+        INSERT OR IGNORE INTO _code_kb_local_rowids(id)
+        SELECT rowid FROM lv;
+
         INSERT INTO symbols_fts(rowid, name, signature, doc_comment)
         SELECT s.rowid, s.name, s.signature, s.doc_comment
-        FROM symbols s WHERE NOT {is_local};
+        FROM symbols s
+        WHERE s.rowid NOT IN (SELECT id FROM _code_kb_local_rowids);
+
         INSERT INTO symbol_names_tri(rowid, name)
         SELECT s.rowid, s.name
-        FROM symbols s WHERE NOT {is_local};
+        FROM symbols s
+        WHERE s.rowid NOT IN (SELECT id FROM _code_kb_local_rowids);
+
+        DROP TABLE _code_kb_local_rowids;
+        INSERT INTO symbols_fts(symbols_fts, rank) VALUES('automerge', 4);
+        INSERT INTO symbol_names_tri(symbol_names_tri, rank) VALUES('automerge', 4);
 
         CREATE TABLE IF NOT EXISTS artifact_metadata (key TEXT PRIMARY KEY, value TEXT);"
     ))?;
@@ -355,6 +455,7 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
         [FTS_RULE],
     )?;
     tx.commit()?;
+    drop(pragma_guard);
 
     Ok(())
 }
@@ -1401,5 +1502,104 @@ mod tests {
                 "Must preserve \\\\?\\ prefix when existing root had it: got {val}"
             );
         }
+    }
+
+    #[test]
+    fn ensure_fts_index_excludes_nested_local_variables_and_keeps_module_variables() {
+        let dir = crate::safe_tempdir();
+        let conn = open_read_write(&dir.path().join("nested_locals.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY,
+                path TEXT,
+                name TEXT,
+                kind TEXT,
+                parent_symbol_id TEXT,
+                signature TEXT,
+                doc_comment TEXT
+            );
+            CREATE INDEX idx_symbols_parent ON symbols(parent_symbol_id);
+            INSERT INTO symbols VALUES ('m1', 'src/a.rs', 'mod_a', 'module', NULL, 'mod mod_a', '');
+            INSERT INTO symbols VALUES ('v_mod', 'src/a.rs', 'GLOBAL_VAR', 'variable', 'm1', 'static GLOBAL_VAR', '');
+            INSERT INTO symbols VALUES ('v_top', 'src/a.rs', 'TOP_VAR', 'variable', NULL, 'let TOP_VAR', '');
+            INSERT INTO symbols VALUES ('f1', 'src/a.rs', 'outer_fn', 'function', 'm1', 'fn outer_fn()', '');
+            INSERT INTO symbols VALUES ('v_loc1', 'src/a.rs', 'direct_local', 'variable', 'f1', 'let direct_local', '');
+            INSERT INTO symbols VALUES ('v_loc2', 'src/a.rs', 'nested_closure_var', 'variable', 'v_loc1', 'let nested_closure_var', '');
+            INSERT INTO symbols VALUES ('v_loc3', 'src/a.rs', 'deep_closure_var', 'variable', 'v_loc2', 'let deep_closure_var', '');",
+        )
+        .unwrap();
+
+        ensure_fts_index(&conn).unwrap();
+
+        assert_eq!(word_names(&conn, "GLOBAL_VAR"), vec!["GLOBAL_VAR"]);
+        assert_eq!(word_names(&conn, "TOP_VAR"), vec!["TOP_VAR"]);
+        assert_eq!(word_names(&conn, "outer_fn"), vec!["outer_fn"]);
+        assert!(word_names(&conn, "direct_local").is_empty());
+        assert!(word_names(&conn, "nested_closure_var").is_empty());
+        assert!(word_names(&conn, "deep_closure_var").is_empty());
+        assert_eq!(trigram_names(&conn, "GLOBAL_VAR"), vec!["GLOBAL_VAR"]);
+        assert!(trigram_names(&conn, "nested_closure").is_empty());
+        assert!(trigram_names(&conn, "deep_closure").is_empty());
+    }
+
+    #[test]
+    fn fts_triggers_drop_nested_locals_on_child_first_insert_and_parent_update() {
+        let dir = crate::safe_tempdir();
+        let conn = open_read_write(&dir.path().join("trigger_nested_locals.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY,
+                path TEXT,
+                name TEXT,
+                kind TEXT,
+                parent_symbol_id TEXT,
+                signature TEXT,
+                doc_comment TEXT
+            );
+            CREATE INDEX idx_symbols_parent ON symbols(parent_symbol_id);
+            INSERT INTO symbols VALUES ('f_init', 'src/a.rs', 'init_fn', 'function', NULL, 'fn init_fn()', '');",
+        )
+        .unwrap();
+
+        ensure_fts_index(&conn).unwrap();
+
+        // Case 1: child-first INSERT where intermediate variable arrives after its child variable.
+        conn.execute_batch(
+            "INSERT INTO symbols VALUES ('f1', 'src/a.rs', 'owner_one', 'function', NULL, 'fn owner_one()', '');
+             INSERT INTO symbols VALUES ('v2', 'src/a.rs', 'child_first_leaf', 'variable', 'v1', 'let child_first_leaf', '');
+             INSERT INTO symbols VALUES ('v1', 'src/a.rs', 'child_first_mid', 'variable', 'f1', 'let child_first_mid', '');",
+        )
+        .unwrap();
+
+        assert!(word_names(&conn, "child_first_mid").is_empty());
+        assert!(word_names(&conn, "child_first_leaf").is_empty());
+        assert!(trigram_names(&conn, "child_first_leaf").is_empty());
+
+        // Case 2: NULL-parent INSERTs followed by UPDATE parent_symbol_id in child-first order.
+        conn.execute_batch(
+            "INSERT INTO symbols VALUES ('f2', 'src/b.rs', 'owner_two', 'function', NULL, 'fn owner_two()', '');
+             INSERT INTO symbols VALUES ('u2', 'src/b.rs', 'updated_nested_leaf', 'variable', NULL, 'let updated_nested_leaf', '');
+             INSERT INTO symbols VALUES ('u1', 'src/b.rs', 'updated_nested_mid', 'variable', NULL, 'let updated_nested_mid', '');
+             UPDATE symbols SET parent_symbol_id = 'u1' WHERE symbol_id = 'u2';
+             UPDATE symbols SET parent_symbol_id = 'f2' WHERE symbol_id = 'u1';",
+        )
+        .unwrap();
+
+        assert!(word_names(&conn, "updated_nested_mid").is_empty());
+        assert!(word_names(&conn, "updated_nested_leaf").is_empty());
+        assert!(trigram_names(&conn, "updated_nested_mid").is_empty());
+        assert!(trigram_names(&conn, "updated_nested_leaf").is_empty());
+
+        // Case 3: Pragma guard restored default connection settings after ensure_fts_index.
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size;", [], |r| r.get(0))
+            .unwrap();
+        let temp_store: i64 = conn
+            .query_row("PRAGMA temp_store;", [], |r| r.get(0))
+            .unwrap();
+        let threads: i64 = conn.query_row("PRAGMA threads;", [], |r| r.get(0)).unwrap();
+        assert_eq!(cache_size, -2000);
+        assert_eq!(temp_store, 0);
+        assert_eq!(threads, 0);
     }
 }

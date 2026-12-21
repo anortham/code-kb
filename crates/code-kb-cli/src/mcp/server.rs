@@ -146,17 +146,21 @@ fn spawn_index_prepare(workspace: &Workspace, db_path: &Path) -> Option<IndexPre
     let ws = workspace.clone();
     let db = db_path.to_path_buf();
     Some(std::thread::spawn(move || {
-        ensure_index_matches_extractor(&ws, &db, &installed_extractor_version())
-            .map_err(|e| e.to_string())?;
-        if !db.exists() {
-            tracing::info!(ws = %ws.canonical_root.display(), "Database not found; running automatic initial scan");
-            create_index(&ws, &db).map_err(|e| e.to_string())?;
-        }
-        ensure_fts_index_path(&db).map_err(|e| e.to_string())?;
-        let watcher = start_watcher(ws.clone(), db.clone()).map_err(|e| e.to_string())?;
-        let conn = open_read_only(&db).map_err(|e| e.to_string())?;
-        reconcile_offline_edits(&ws, &db, &conn).map_err(|e| e.to_string())?;
-        Ok(Some(watcher))
+        let result = (|| {
+            ensure_index_matches_extractor(&ws, &db, &installed_extractor_version())
+                .map_err(|e| e.to_string())?;
+            if !db.exists() {
+                tracing::info!(ws = %ws.canonical_root.display(), "Database not found; running automatic initial scan");
+                create_index(&ws, &db).map_err(|e| e.to_string())?;
+            }
+            ensure_fts_index_path(&db).map_err(|e| e.to_string())?;
+            let watcher = start_watcher(ws.clone(), db.clone()).map_err(|e| e.to_string())?;
+            let conn = open_read_only(&db).map_err(|e| e.to_string())?;
+            reconcile_offline_edits(&ws, &db, &conn).map_err(|e| e.to_string())?;
+            Ok(Some(watcher))
+        })();
+        release_freed_memory();
+        result
     }))
 }
 
