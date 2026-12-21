@@ -1,10 +1,10 @@
 # Fewer false alarms and better test suggestions
 
-**Proposed follow-up to milestone 1 · 21 December 2026 · Planning only**
+**Follow-up to milestone 1 · 21 December 2026 · Implementation in progress**
 
 **Goal.** After an edit, tell the agent which expectation may still be unmet and give it up to three specific tests worth running first. Keep an accurate record of a changed contract even when there is no reason to interrupt the agent.
 
-**Spec.** Extend the [explicit check design](2026-12-21-change-verification.md#design-contract) under the [existing replay gate](2026-12-21-verification-evaluation.md#explicit-check-replay-gate). The [rejected candidate](../../evals/change-verification/results.md) is the starting point. This request authorizes a local plan. Implementation, push and PR remain separate decisions. This proposal covers a fresh explicit check trial only. Automatic delivery, the agent campaign, a Julie upgrade and any installed AgentCt integration stay deferred.
+**Spec.** Extend the [explicit check design](2026-12-21-change-verification.md#design-contract) under the [existing replay gate](2026-12-21-verification-evaluation.md#explicit-check-replay-gate). The [rejected candidate](../../evals/change-verification/results.md) is the starting point. Local implementation is authorized. This plan covers a fresh explicit check trial only. Automatic delivery, the agent campaign, a Julie upgrade and any installed AgentCt integration stay deferred.
 
 **Architecture and technology.** Rust in `code-kb-core` uses the existing SQLite comparison to collect evidence, decide what merits review, and select tests. CLI and MCP render the same result. A separate Python replay measures what each recommendation actually runs. AgentCt is a .NET comparison in the replay only.
 
@@ -91,10 +91,10 @@ Paths below use `C` for `crates/code-kb-core`, `L` for `crates/code-kb-cli`, `E`
 | Remove POST while retaining GET | A test reaches the old operation. | Include a GET-only test, a second app, a valid client migration and a wrong-status assertion. |
 | Edit a shared dependency | A failing case reaches it through an intermediate project. | Include a same-named case outside that project and a parameterized filter collision. |
 
-- [ ] Register 24 new independent faults, eight per family, in at least four language families. Provide two passing controls per fault, including intentional migrations, harmless edits and unrelated test changes. Each fault has at least four plausible test methods in scope, including same-owner or same-app decoys, and a witnessed failing case. Reserve realistic multi-project and parameterized examples. Freeze before development. Reject overlaps with earlier sets, changed bytes between static and runtime capture, missing observations and duplicate tasks.
-- [ ] Include broken changes with a weakened, deleted or unrelated test, a partial migration with a second consumer still failing, and an intended removal whose test now expects the wrong HTTP status. Supply an independent failing witness when an edited test masks the failure. Keep protected witnesses out of the indexed project. Count unreachable witnesses as misses.
-- [ ] Compare runner, project, target, method, parameter identity and multiplicity. Separate a correctly named test, an executable targeted command and a broad fallback. Reject zero matches, ambiguous IDs, wrong projects, duplicate names and filters matching an unrelated method. Preserve rejected runs. Prove the grader detects a test-only correction after evidence capture.
-- [ ] Pass `test_verification_precision.py`, validate all bases and witnesses, and commit P0 using `serial-worker-commit`. A separate evaluator keeps confirmation identities and results private until P5.
+- [x] Register 24 new independent faults, eight per family, in at least four language families. Provide two passing controls per fault, including intentional migrations, harmless edits and unrelated test changes. Each fault has at least four plausible test methods in scope, including same-owner or same-app decoys, and a witnessed failing case. Reserve realistic multi-project and parameterized examples. Freeze before development. Reject overlaps with earlier sets, changed bytes between static and runtime capture, missing observations and duplicate tasks.
+- [x] Include broken changes with a weakened, deleted or unrelated test, a partial migration with a second consumer still failing, and an intended removal whose test now expects the wrong HTTP status. Supply an independent failing witness when an edited test masks the failure. Keep protected witnesses out of the indexed project. Count unreachable witnesses as misses.
+- [x] Compare runner, project, target, method, parameter identity and multiplicity. Separate a correctly named test, an executable targeted command and a broad fallback. Reject zero matches, ambiguous IDs, wrong projects, duplicate names and filters matching an unrelated method. Preserve rejected runs. Prove the grader detects a test-only correction after evidence capture.
+- [x] Pass `test_verification_precision.py`, validate all bases and witnesses, and commit P0 using `serial-worker-commit`. A separate evaluator keeps confirmation identities and results private until P5.
 
 ### P1 · Separate a source delta from a request for action
 

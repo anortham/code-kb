@@ -1,0 +1,31 @@
+{
+  "purpose": "Visible development controls. Never include these in confirmation totals.",
+  "contrasts": [
+    {
+      "change": "Account.balance loses @property",
+      "witness": "A bound read remains in an equality assertion",
+      "controls": ["Same assertion invokes the method", "Wrong receiver", "A second read still remains", "Deleted or weakened assertion", "Renamed source file"]
+    },
+    {
+      "change": "A serialization marker is removed",
+      "witness": "A serializer still expects the old field",
+      "controls": ["Replaced expectation", "Different field on the same type", "Weakened assertion", "Construction without a bound marker use"]
+    },
+    {
+      "change": "A new public member omits a unanimous marker",
+      "witness": "A contract test enumerates that exact type",
+      "controls": ["Conforming member", "Different member family", "Same short type in another project", "One dissenting peer"]
+    },
+    {
+      "change": "POST removed while GET survives",
+      "witness": "A client still submits the operation",
+      "controls": ["GET only", "Identical template in another app", "Migrated client", "Incorrect expected status", "Ambiguous factory"]
+    },
+    {
+      "change": "A shared library implementation changes",
+      "witness": "An application reaches it through an untested intermediate project",
+      "controls": ["Same method elsewhere", "Parameter 2 versus 20", "Unmapped Razor parameter", "Changed test needing fresh discovery"]
+    }
+  ],
+  "public_replays": ["Radzen Rating and Tabs", "Flask POST", "NodaTime stale callers and repair"]
+}
