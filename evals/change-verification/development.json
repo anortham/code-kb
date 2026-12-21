@@ -1,0 +1,278 @@
+{
+  "schema": 1,
+  "title": "V0 development replay cases; no offline holdout inputs",
+  "baseline": {
+    "code_kb": "3.1.0",
+    "julie_extract": "3.14.0"
+  },
+  "repositories": {
+    "radzen": {
+      "upstream": "https://github.com/radzenhq/radzen-blazor.git",
+      "commit": "50cafbbf9b84a0a77d12b5f68a4781c8da0c2e2b",
+      "tree": "e32089580d08ad7e7627617ade3aa24aa2737576"
+    },
+    "flask": {
+      "upstream": "https://github.com/pallets/flask.git",
+      "commit": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+      "tree": "d46b1a2a2cc4219b0ad5060ab618e9f5ae635680"
+    }
+  },
+  "cases": [
+    {
+      "id": "radzen-rating-parameter-removed",
+      "repo": "radzen",
+      "revision": "50cafbbf9b84a0a77d12b5f68a4781c8da0c2e2b",
+      "project_root": ".",
+      "path": "Radzen.Blazor/RadzenRating.razor.cs",
+      "source_path": "Radzen.Blazor/RadzenRating.razor.cs",
+      "symbol": "Stars",
+      "context_symbol": "Stars",
+      "before_sha256": "ee144b752d76966ea1d780e70e080d11c5ea7a0ea30389b3efad3c9756bfb955",
+      "after_sha256": "c7258a45c4746f57a82cf0cf8508e32ca4d40e2c6af44d0875feeac2c2db4cf1",
+      "patch": "diff --git a/Radzen.Blazor/RadzenRating.razor.cs b/Radzen.Blazor/RadzenRating.razor.cs\n--- a/Radzen.Blazor/RadzenRating.razor.cs\n+++ b/Radzen.Blazor/RadzenRating.razor.cs\n@@ -41,7 +41,6 @@\n         /// The value can range from 0 to this number. Common values are 5 or 10.\n         /// </summary>\n         /// <value>The total number of stars. Default is 5.</value>\n-        [Parameter]\n         public int Stars { get; set; } = 5;\n \n         private string? ariaLabel;\n",
+      "patch_sha256": "fa46f88b234e8e97841b991d2bad2fd55a6485e93f885e74b003145c6f3f3b3f",
+      "role": "fault",
+      "expected_test_exit": 1,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "The custom star count test is expected to fail; default-star test passes. 3.1.0 reports no shape change and does not name the test.",
+      "test": {
+        "command": [
+          "dotnet",
+          "test",
+          "Radzen.Blazor.Tests/Radzen.Blazor.Tests.csproj",
+          "-f",
+          "net10.0",
+          "-p:TargetFrameworks=net10.0",
+          "--filter",
+          "FullyQualifiedName~RatingTests.Rating_Renders_CustomStarCount|FullyQualifiedName~RatingTests.Rating_DefaultStars_IsFive"
+        ],
+        "cwd": ".",
+        "env": {}
+      }
+    },
+    {
+      "id": "radzen-rating-comment-only",
+      "repo": "radzen",
+      "revision": "50cafbbf9b84a0a77d12b5f68a4781c8da0c2e2b",
+      "project_root": ".",
+      "path": "Radzen.Blazor/RadzenRating.razor.cs",
+      "source_path": "Radzen.Blazor/RadzenRating.razor.cs",
+      "symbol": "Stars",
+      "context_symbol": "Stars",
+      "before_sha256": "ee144b752d76966ea1d780e70e080d11c5ea7a0ea30389b3efad3c9756bfb955",
+      "after_sha256": "412a4fe5ab70a754129020c132a4fdb387eb86041dc0e1ae1772e28831e2b23a",
+      "patch": "diff --git a/Radzen.Blazor/RadzenRating.razor.cs b/Radzen.Blazor/RadzenRating.razor.cs\n--- a/Radzen.Blazor/RadzenRating.razor.cs\n+++ b/Radzen.Blazor/RadzenRating.razor.cs\n@@ -41,6 +41,7 @@\n         /// The value can range from 0 to this number. Common values are 5 or 10.\n         /// </summary>\n         /// <value>The total number of stars. Default is 5.</value>\n+        /// This comment leaves the public behavior unchanged.\n         [Parameter]\n         public int Stars { get; set; } = 5;\n \n",
+      "patch_sha256": "6ff62a40f8961729bdf6145dcf4a055b1c862cf6585f171fe99c1ca9050428f6",
+      "role": "valid-control",
+      "expected_test_exit": 0,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "Both selected rating tests pass; no code shape change is expected.",
+      "test": {
+        "command": [
+          "dotnet",
+          "test",
+          "Radzen.Blazor.Tests/Radzen.Blazor.Tests.csproj",
+          "-f",
+          "net10.0",
+          "-p:TargetFrameworks=net10.0",
+          "--filter",
+          "FullyQualifiedName~RatingTests.Rating_Renders_CustomStarCount|FullyQualifiedName~RatingTests.Rating_DefaultStars_IsFive"
+        ],
+        "cwd": ".",
+        "env": {}
+      }
+    },
+    {
+      "id": "radzen-tabs-callback-renamed",
+      "repo": "radzen",
+      "revision": "50cafbbf9b84a0a77d12b5f68a4781c8da0c2e2b",
+      "project_root": ".",
+      "path": "Radzen.Blazor/RadzenTabs.razor.cs",
+      "source_path": "Radzen.Blazor/RadzenTabs.razor.cs",
+      "symbol": "ActiveTabChanged",
+      "context_symbol": "ActiveTabChanged",
+      "before_sha256": "d6dd4b0a23457c89f122d3f075268be5e8ae6a272b17d9967dd2a7f1c8c7d929",
+      "after_sha256": "1b79085737df0b18c77ca8d4820e6682d8d143187dbb244dc94c59430cd1845c",
+      "patch": "diff --git a/Radzen.Blazor/RadzenTabs.razor.cs b/Radzen.Blazor/RadzenTabs.razor.cs\n--- a/Radzen.Blazor/RadzenTabs.razor.cs\n+++ b/Radzen.Blazor/RadzenTabs.razor.cs\n@@ -80,7 +80,7 @@\n         /// </summary>\n         /// <value>The event callback receiving the new selected index.</value>\n         [Parameter]\n-        public EventCallback<int> SelectedIndexChanged { get; set; }\n+        public EventCallback<int> ActiveTabChanged { get; set; }\n \n         /// <summary>\n         /// Gets or sets the callback invoked when the user switches to a different tab.\n@@ -290,7 +290,7 @@\n                 {\n                     await Change.InvokeAsync(selectedIndex);\n \n-                    await SelectedIndexChanged.InvokeAsync(selectedIndex);\n+                    await ActiveTabChanged.InvokeAsync(selectedIndex);\n \n                     try\n                     {\n@@ -448,7 +448,7 @@\n                 try\n                 {\n                     await Change.InvokeAsync(selectedIndex);\n-                    await SelectedIndexChanged.InvokeAsync(selectedIndex);\n+                    await ActiveTabChanged.InvokeAsync(selectedIndex);\n                 }\n                 finally\n                 {\n@@ -611,7 +611,7 @@\n             SetFocusedIndex();\n \n             await Reorder.InvokeAsync(new TabsReorderEventArgs { OldIndex = oldIndex, NewIndex = newIndex });\n-            await SelectedIndexChanged.InvokeAsync(selectedIndex);\n+            await ActiveTabChanged.InvokeAsync(selectedIndex);\n \n             draggedTab = null;\n             dragOverTab = null;\n",
+      "patch_sha256": "eb2f288fd3057157af98501b535d3d5385f6ba24ae6bca888ef7ad15f57c834c",
+      "role": "fault",
+      "expected_test_exit": 0,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "The tabs tests pass. 3.1.0 reports a field removal and addition with one unresolved site.",
+      "test": {
+        "command": [
+          "dotnet",
+          "test",
+          "Radzen.Blazor.Tests/Radzen.Blazor.Tests.csproj",
+          "-f",
+          "net10.0",
+          "-p:TargetFrameworks=net10.0",
+          "--filter",
+          "FullyQualifiedName~TabsTests"
+        ],
+        "cwd": ".",
+        "env": {}
+      }
+    },
+    {
+      "id": "radzen-tabs-parameter-removed",
+      "repo": "radzen",
+      "revision": "50cafbbf9b84a0a77d12b5f68a4781c8da0c2e2b",
+      "project_root": ".",
+      "path": "Radzen.Blazor/RadzenTabs.razor.cs",
+      "source_path": "Radzen.Blazor/RadzenTabs.razor.cs",
+      "symbol": "SelectedIndexChanged",
+      "context_symbol": "SelectedIndexChanged",
+      "before_sha256": "d6dd4b0a23457c89f122d3f075268be5e8ae6a272b17d9967dd2a7f1c8c7d929",
+      "after_sha256": "aea59954eb857955908086bb76932697122e53810b08c5a9d2c5a6e58b92fd80",
+      "patch": "diff --git a/Radzen.Blazor/RadzenTabs.razor.cs b/Radzen.Blazor/RadzenTabs.razor.cs\n--- a/Radzen.Blazor/RadzenTabs.razor.cs\n+++ b/Radzen.Blazor/RadzenTabs.razor.cs\n@@ -79,7 +79,6 @@\n         /// Used for two-way binding with @bind-SelectedIndex.\n         /// </summary>\n         /// <value>The event callback receiving the new selected index.</value>\n-        [Parameter]\n         public EventCallback<int> SelectedIndexChanged { get; set; }\n \n         /// <summary>\n",
+      "patch_sha256": "f0a4255f48a3b729507e1dd7ced0534678324fddc27275b4d04887c7dda2f4cf",
+      "role": "fault",
+      "expected_test_exit": 0,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "The tabs tests pass. 3.1.0 reports no shape change.",
+      "test": {
+        "command": [
+          "dotnet",
+          "test",
+          "Radzen.Blazor.Tests/Radzen.Blazor.Tests.csproj",
+          "-f",
+          "net10.0",
+          "-p:TargetFrameworks=net10.0",
+          "--filter",
+          "FullyQualifiedName~TabsTests"
+        ],
+        "cwd": ".",
+        "env": {}
+      }
+    },
+    {
+      "id": "flask-create-post-removed",
+      "repo": "flask",
+      "revision": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+      "project_root": "examples/tutorial",
+      "path": "flaskr/blog.py",
+      "source_path": "examples/tutorial/flaskr/blog.py",
+      "symbol": "create",
+      "context_symbol": "create",
+      "before_sha256": "c49c5f6e3db32d74bfac13633fd328ec904cb7159d76ca78f6956432076c1fd7",
+      "after_sha256": "a90f258ebd59d66cf0dd80bbf71ff9a48ce2ac4eb8ba71a6eb1d1cbc24a19d96",
+      "patch": "diff --git a/examples/tutorial/flaskr/blog.py b/examples/tutorial/flaskr/blog.py\n--- a/examples/tutorial/flaskr/blog.py\n+++ b/examples/tutorial/flaskr/blog.py\n@@ -57,7 +57,7 @@\n     return post\n \n \n-@bp.route(\"/create\", methods=(\"GET\", \"POST\"))\n+@bp.route(\"/create\", methods=(\"GET\",))\n @login_required\n def create():\n     \"\"\"Create a new post for the current user.\"\"\"\n",
+      "patch_sha256": "5661b1864255ab01ed913fb841bbcdd8df97c39adb9034703d79c6635197da1b",
+      "role": "fault",
+      "expected_test_exit": 1,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "Three tutorial tests fail after POST is removed; the check does not identify a failing test.",
+      "test": {
+        "command": [
+          "{python}",
+          "-m",
+          "pytest",
+          "-q"
+        ],
+        "cwd": ".",
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      }
+    },
+    {
+      "id": "flask-create-methods-reordered",
+      "repo": "flask",
+      "revision": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+      "project_root": "examples/tutorial",
+      "path": "flaskr/blog.py",
+      "source_path": "examples/tutorial/flaskr/blog.py",
+      "symbol": "create",
+      "context_symbol": "create",
+      "before_sha256": "c49c5f6e3db32d74bfac13633fd328ec904cb7159d76ca78f6956432076c1fd7",
+      "after_sha256": "6a4f573423d86ec5ded08c73998389bd8e693328b3ae87a9843170e05962e8db",
+      "patch": "diff --git a/examples/tutorial/flaskr/blog.py b/examples/tutorial/flaskr/blog.py\n--- a/examples/tutorial/flaskr/blog.py\n+++ b/examples/tutorial/flaskr/blog.py\n@@ -57,7 +57,7 @@\n     return post\n \n \n-@bp.route(\"/create\", methods=(\"GET\", \"POST\"))\n+@bp.route(\"/create\", methods=(\"POST\", \"GET\"))\n @login_required\n def create():\n     \"\"\"Create a new post for the current user.\"\"\"\n",
+      "patch_sha256": "38fe3922e1c09af739ee204c1816b6d95e208a801e0f6ae90da97974f42ee249",
+      "role": "valid-control",
+      "expected_test_exit": 0,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "All tutorial tests pass after reordering the equivalent methods.",
+      "test": {
+        "command": [
+          "{python}",
+          "-m",
+          "pytest",
+          "-q"
+        ],
+        "cwd": ".",
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      }
+    },
+    {
+      "id": "flask-get-post-tenant-required",
+      "repo": "flask",
+      "revision": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+      "project_root": "examples/tutorial",
+      "path": "flaskr/blog.py",
+      "source_path": "examples/tutorial/flaskr/blog.py",
+      "symbol": "get_post",
+      "context_symbol": "get_post",
+      "before_sha256": "c49c5f6e3db32d74bfac13633fd328ec904cb7159d76ca78f6956432076c1fd7",
+      "after_sha256": "f04180e83fda41ff0137e7bfebd153a77002904302b7eedd79adac6848b26293",
+      "patch": "diff --git a/examples/tutorial/flaskr/blog.py b/examples/tutorial/flaskr/blog.py\n--- a/examples/tutorial/flaskr/blog.py\n+++ b/examples/tutorial/flaskr/blog.py\n@@ -25,7 +25,7 @@\n     return render_template(\"blog/index.html\", posts=posts)\n \n \n-def get_post(id, check_author=True):\n+def get_post(id, tenant, check_author=True):\n     \"\"\"Get a post and its author by id.\n \n     Checks that the id exists and optionally that the current user is\n",
+      "patch_sha256": "9a16991cc5ae87205c3985c1d4741e6da541decd408e804770931a463110fe41",
+      "role": "fault",
+      "expected_test_exit": 1,
+      "expected_fail_on_proven": 3,
+      "expected_stop_block": true,
+      "expected_observation": "The check identifies update and delete as proven stale callers; the full tutorial suite fails at those call sites.",
+      "test": {
+        "command": [
+          "{python}",
+          "-m",
+          "pytest",
+          "-q"
+        ],
+        "cwd": ".",
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      }
+    },
+    {
+      "id": "flask-get-post-tenant-repaired",
+      "repo": "flask",
+      "revision": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+      "project_root": "examples/tutorial",
+      "path": "flaskr/blog.py",
+      "source_path": "examples/tutorial/flaskr/blog.py",
+      "symbol": "get_post",
+      "context_symbol": "get_post",
+      "before_sha256": "c49c5f6e3db32d74bfac13633fd328ec904cb7159d76ca78f6956432076c1fd7",
+      "after_sha256": "99298d8889660a2e616303aef90a2aef7140120f8614c318407acd0bdc5f4229",
+      "patch": "diff --git a/examples/tutorial/flaskr/blog.py b/examples/tutorial/flaskr/blog.py\n--- a/examples/tutorial/flaskr/blog.py\n+++ b/examples/tutorial/flaskr/blog.py\n@@ -25,7 +25,7 @@\n     return render_template(\"blog/index.html\", posts=posts)\n \n \n-def get_post(id, check_author=True):\n+def get_post(id, tenant, check_author=True):\n     \"\"\"Get a post and its author by id.\n \n     Checks that the id exists and optionally that the current user is\n@@ -87,7 +87,7 @@\n @login_required\n def update(id):\n     \"\"\"Update a post if the current user is the author.\"\"\"\n-    post = get_post(id)\n+    post = get_post(id, tenant=\"default\")\n \n     if request.method == \"POST\":\n         title = request.form[\"title\"]\n@@ -118,7 +118,7 @@\n     Ensures that the post exists and that the logged in user is the\n     author of the post.\n     \"\"\"\n-    get_post(id)\n+    get_post(id, tenant=\"default\")\n     db = get_db()\n     db.execute(\"DELETE FROM post WHERE id = ?\", (id,))\n     db.commit()\n",
+      "patch_sha256": "658f2a105b390fe401dca85d69dc63f18ffcc989e3727db747215fb4efc0937b",
+      "role": "repaired-control",
+      "expected_test_exit": 0,
+      "expected_fail_on_proven": 0,
+      "expected_stop_block": false,
+      "expected_observation": "All tutorial tests pass after both callers supply the required argument; Stop does not block.",
+      "test": {
+        "command": [
+          "{python}",
+          "-m",
+          "pytest",
+          "-q"
+        ],
+        "cwd": ".",
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      }
+    }
+  ]
+}

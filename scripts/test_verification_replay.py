@@ -1,0 +1,142 @@
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/verification_replay.py"
+
+
+class VerificationReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.manifest_path = self.root / "development.json"
+        self.results_path = self.root / "results.json"
+        self.manifest = self.make_manifest()
+        self.results = self.make_results(self.manifest)
+        self.write_inputs()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_manifest(self):
+        patch = "diff --git a/file.py b/file.py\n"
+        patch_digest = hashlib.sha256(patch.encode()).hexdigest()
+        return {
+            "schema": 1,
+            "cases": [
+                {
+                    "id": "case-a",
+                    "repo": "flask",
+                    "revision": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+                    "path": "file.py",
+                    "patch": patch,
+                    "patch_sha256": patch_digest,
+                }
+            ],
+        }
+
+    def make_results(self, manifest):
+        case = manifest["cases"][0]
+        source = "\0".join(
+            (case["repo"], case["revision"], case.get("project_root", "."), case["path"], case["patch_sha256"])
+        )
+        input_digest = hashlib.sha256(source.encode()).hexdigest()
+        return {
+            "schema": 1,
+            "cases": [
+                {
+                    "id": case["id"],
+                    "patch_sha256": case["patch_sha256"],
+                    "confirmation_input_sha256": input_digest,
+                    "baseline": {"clean_check": {"status": "ok"}},
+                    "result": {"status": "complete"},
+                }
+            ],
+        }
+
+    def write_inputs(self):
+        self.manifest_path.write_text(json.dumps(self.manifest), encoding="utf-8")
+        self.results_path.write_text(json.dumps(self.results), encoding="utf-8")
+
+    def validate(self):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "validate",
+                "--manifest",
+                str(self.manifest_path),
+                "--results",
+                str(self.results_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_validation_rejects_a_missing_baseline(self):
+        self.results["cases"][0].pop("baseline")
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("case-a has no baseline record", result.stderr)
+
+    def test_validation_accepts_a_complete_replay(self):
+        result = self.validate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("validated 1 development cases", result.stdout)
+
+    def test_validation_rejects_a_changed_patch(self):
+        self.results["cases"][0]["patch_sha256"] = "0" * 64
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("case-a patch digest differs from the frozen case", result.stderr)
+
+    def test_validation_rejects_reused_confirmation_input(self):
+        first = self.manifest["cases"][0]
+        second = dict(first, id="case-b", patch="different patch\n")
+        second["patch_sha256"] = hashlib.sha256(second["patch"].encode()).hexdigest()
+        self.manifest["cases"].append(second)
+        self.results["cases"].append(
+            dict(self.results["cases"][0], id="case-b")
+        )
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("confirmation input is reused", result.stderr)
+
+    def test_validation_rejects_a_missing_result(self):
+        self.results["cases"].clear()
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing result for case-a", result.stderr)
+
+    def test_validation_rejects_a_case_id_that_can_escape_output_directories(self):
+        self.manifest["cases"][0]["id"] = "../case-a"
+        self.write_inputs()
+
+        result = self.validate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("case id is not a safe short identifier", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

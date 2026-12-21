@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "name": "clean",
+      "description": "A Python body-only edit with no signature or declaration change.",
+      "languages": ["python"],
+      "changed_files": 1,
+      "expected_shape_changes": 0,
+      "expected_advisories": 0,
+      "cut_expected": false
+    },
+    {
+      "name": "small",
+      "description": "A C# [Parameter] marker is removed while a test continues to assign the property.",
+      "languages": ["csharp"],
+      "changed_files": 1,
+      "expected_shape_changes": 0,
+      "expected_advisories": 1,
+      "cut_expected": false
+    },
+    {
+      "name": "mixed",
+      "description": "A Flask POST registration is removed, a C# member misses a unanimous [Pure] convention, and a Python signature breaks a test call.",
+      "languages": ["csharp", "python"],
+      "changed_files": 3,
+      "expected_shape_changes": 1,
+      "expected_advisories": 2,
+      "cut_expected": false
+    },
+    {
+      "name": "cut",
+      "description": "Forty Python function signatures change to cross the 30-subject check limit.",
+      "languages": ["python"],
+      "changed_files": 1,
+      "expected_shape_changes": 40,
+      "expected_advisories": 0,
+      "cut_expected": true
+    }
+  ]
+}

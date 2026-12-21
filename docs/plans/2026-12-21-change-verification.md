@@ -111,9 +111,9 @@ Paths are relative to code-kb unless prefixed by `J/` for the sibling julie-extr
 
 **Acceptance**
 
-- [ ] Run each fault and its valid counterpart against a fresh base. Record shape detection, advisory evidence, suggested tests, actual failures and Stop separately.
-- [ ] Inventory the 42 language IDs and fact families. Mark fact availability separately from verified consumer behavior. Include additions, unchanged signatures and annotation-only diffs in selection.
-- [ ] The script tests reject a missing baseline, changed patch, reused confirmation input and missing result. Run `python3 -B -m unittest discover -s scripts -p 'test_verification_replay.py'` and commit V0.
+- [x] Run each fault and its valid counterpart against a fresh base. Record shape detection, advisory evidence, suggested tests, actual failures and Stop separately.
+- [x] Inventory the 42 language IDs and fact families. Mark fact availability separately from verified consumer behavior. Include additions, unchanged signatures and annotation-only diffs in selection.
+- [x] The script tests reject a missing baseline, changed patch, reused confirmation input and missing result. Run `python3 -B -m unittest discover -s scripts -p 'test_verification_replay.py'` and commit V0.
 
 ### V1 · Catch a lost marker and name the test
 

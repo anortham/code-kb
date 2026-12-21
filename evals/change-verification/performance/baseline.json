@@ -1,0 +1,92 @@
+{
+  "baseline": {
+    "sha256": "724c9f5b728fba7a2272ea6169132a6aa68d7ca8d85f524b721123e0f7d4041e",
+    "source_commit": "e92c126",
+    "version": "code-kb 3.1.0"
+  },
+  "cold_runs_per_binary_fixture": 3,
+  "fixtures": [
+    {
+      "base_commit": "4177a3402ffb654f1a92b53bf424cb3977db2e15",
+      "base_tree": "4aa76142a0ad6cbaafad855769f56cf74d0876c3",
+      "changed_files": 1,
+      "cut_expected": false,
+      "expected_advisories": 0,
+      "expected_shape_changes": 0,
+      "languages": [
+        "python"
+      ],
+      "name": "clean",
+      "patch_bytes": 220,
+      "patch_sha256": "21803e99eb6edd9716040636d78498a594d2a47baa970048279f715ac64caabd",
+      "source_sha256": "b208e1ebe66aed87fccdd34e573e041ecddbd3ed24e5d98528ede7c508adb796",
+      "working_sha256": "c396b6ca6b986fc0bd105a7534039b616180a56f1034eccc34aa36d762b382b7"
+    },
+    {
+      "base_commit": "40d69219eec555bf1dab4ea0b7abe4ee06aeff26",
+      "base_tree": "20a9bdc72f42bf561879fd8f867529f7b0efb282",
+      "changed_files": 1,
+      "cut_expected": false,
+      "expected_advisories": 1,
+      "expected_shape_changes": 0,
+      "languages": [
+        "csharp"
+      ],
+      "name": "small",
+      "patch_bytes": 280,
+      "patch_sha256": "ecffd5518342e39424f476febc273e9e63210ea1cc20e4eee322d5eee31a7fd5",
+      "source_sha256": "be102dfacda7de2406d758f33c514e28483e2b237b730b23d9a9098ef3976827",
+      "working_sha256": "26b6a3d1213bcc580ad93ada16d117472812bb173179e9e3983be6b669e68967"
+    },
+    {
+      "base_commit": "96ada93dcbb9dfd0f19f0a29c592b6494d732dbb",
+      "base_tree": "5400239ba31abff7f1e779f520944a078e4bb613",
+      "changed_files": 3,
+      "cut_expected": false,
+      "expected_advisories": 2,
+      "expected_shape_changes": 1,
+      "languages": [
+        "csharp",
+        "python"
+      ],
+      "name": "mixed",
+      "patch_bytes": 1038,
+      "patch_sha256": "8b7da2b692d17a3762b8f02fbc192221c4ea70fade16bcbfbbb9887043e9298e",
+      "source_sha256": "40314e3febe41139d5c77356250539f6990d9613cd7c85166a50175bc8243ed7",
+      "working_sha256": "e82757a5fea71b3fba5b63cec66a9080999aa5a750e0ee3f764d6ead15f69221"
+    },
+    {
+      "base_commit": "58023cfa9d750cb0332039c4a3edeff67b9045ef",
+      "base_tree": "6bebb99d8f5df11e25232165f30012d712bfe354",
+      "changed_files": 1,
+      "cut_expected": true,
+      "expected_advisories": 0,
+      "expected_shape_changes": 40,
+      "languages": [
+        "python"
+      ],
+      "name": "cut",
+      "patch_bytes": 5723,
+      "patch_sha256": "5507437d06851b25d558661324e47b8a5b49c5a9797dce1d94296cb0d04cdba7",
+      "source_sha256": "712071b8c388e86c022da9868fd689b990eeed945cc68164399302ac86a74b9d",
+      "working_sha256": "e79a0e0368522a4247319ae807f56033c7f3185277d588322c755de103c6a4cb"
+    }
+  ],
+  "host": {
+    "cpu_model": "12th Gen Intel(R) Core(TM) i9-12950HX",
+    "git": "git version 2.56.1",
+    "logical_cpus": 24,
+    "machine": "x86_64",
+    "python": "3.15.3",
+    "release": "7.3.9-300.fc45.x86_64",
+    "system": "Linux"
+  },
+  "julie": {
+    "extraction_level": "references",
+    "sha256": "1d1d8c8392b2846ef186a797fd84e01ee84149bd797ef672b30eb0c45ecdf077",
+    "version": "julie-extract 3.14.0"
+  },
+  "outer_check_timeout_seconds": 60,
+  "schema_version": 1,
+  "warm_runs_per_binary_fixture": 30
+}
