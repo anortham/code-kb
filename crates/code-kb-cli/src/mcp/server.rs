@@ -574,7 +574,7 @@ impl McpServer {
                         "offset": {
                             "type": "integer",
                             "minimum": 0,
-                            "description": "Text page offset for shape rows and findings (default: 0). Restart at offset 0 after an index change. The offset may exceed 200."
+                            "description": "Text page offset for shape rows and findings (default 0). After an index change, restart at offset 0. The offset may exceed 200."
                         },
                         "limit": {
                             "type": "integer",
