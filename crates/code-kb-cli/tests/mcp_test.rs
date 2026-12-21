@@ -3436,7 +3436,15 @@ fn mcp_check_edit_keeps_findings_on_empty_and_paged_shape_reports() {
     assert_ne!(page["isError"], true, "{page}");
     assert_eq!(result_text(&page), page_cli);
     assert!(result_text(&page).contains(last_subject), "{page}");
-    assert!(result_text(&page).contains("no test was run"), "{page}");
+    assert!(
+        result_text(&page).contains("observed marker_removed `Card.Title`"),
+        "{page}"
+    );
+    assert!(!result_text(&page).contains("No linked test"), "{page}");
+    assert!(
+        !result_text(&page).contains("Tests to run (not run by this check)"),
+        "{page}"
+    );
     session.finish();
 }
 
@@ -3463,17 +3471,35 @@ fn route_loss_and_new_member_hint_match_across_explicit_checks_and_do_not_block(
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let findings = report["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 2, "{report:#}");
-    assert_eq!(findings[0]["kind"], "registration_removed");
-    assert_eq!(findings[0]["before"], "POST /preferences");
-    assert_eq!(findings[1]["kind"], "missing_convention");
-    assert_eq!(findings[1]["subject"], "Options.Four");
+    assert_eq!(findings[0]["kind"], "missing_convention");
+    assert_eq!(findings[0]["disposition"], "review", "{report:#}");
+    assert_eq!(findings[0]["subject"], "Options.Four");
+    assert_eq!(findings[1]["kind"], "registration_removed");
+    assert_eq!(findings[1]["disposition"], "observed", "{report:#}");
+    assert_eq!(findings[1]["before"], "POST /preferences");
     let cli = cli_stdout(root, &["check"]);
+    let page_cli = cli_stdout(root, &["check", "--offset", "1", "--limit", "1"]);
     let mut session = McpSession::start(serve_command(root));
     let result = session.call("check_edit", json!({"project_root": root}));
-    session.finish();
     assert_ne!(result["isError"], true, "{result}");
     assert_eq!(result_text(&result), cli);
     assert!(cli.contains("3 of 3") && cli.contains("[Pure]"), "{cli}");
+    assert!(
+        cli.find("review missing_convention").unwrap()
+            < cli.find("observed registration_removed").unwrap(),
+        "{cli}"
+    );
+    let page = session.call(
+        "check_edit",
+        json!({"project_root": root, "offset": 1, "limit": 1}),
+    );
+    assert_ne!(page["isError"], true, "{page}");
+    assert_eq!(result_text(&page), page_cli);
+    assert!(
+        result_text(&page).contains("observed registration_removed"),
+        "{page}"
+    );
+    session.finish();
     assert_eq!(verification::stop_output(root), "");
 }
 

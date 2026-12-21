@@ -1,7 +1,7 @@
 //! A new member can inherit a convention only from peers present at the base.
 use super::{
-    Candidate, ComparedFile, FileMarkers, Finding, FindingEvidence, FindingKind, Marker,
-    RevisionSide, Row, marker_name, subject,
+    Candidate, ComparedFile, FileMarkers, Finding, FindingDisposition, FindingEvidence,
+    FindingKind, Marker, RevisionSide, Row, marker_name, subject,
 };
 use crate::edit_check::{Budget, Key, is_attribute_write};
 use crate::formatters::display_kind;
@@ -131,6 +131,7 @@ impl<'a> History<'a> {
             self.hints.push(Candidate {
                 finding: Finding {
                     kind: FindingKind::MissingConvention,
+                    disposition: FindingDisposition::Review,
                     subject: subject(&file.after, new),
                     before: None,
                     after: None,

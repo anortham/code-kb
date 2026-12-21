@@ -1,5 +1,5 @@
 //! Compare scoped server registrations using the changed files on both sides.
-use super::findings::{Finding, FindingEvidence, FindingKind, RevisionSide};
+use super::findings::{Finding, FindingDisposition, FindingEvidence, FindingKind, RevisionSide};
 use super::git::ChangedFile;
 use super::{Budget, Detector};
 use crate::queries::{QueryError, ROUTE_FAMILIES, family_clause, has_table};
@@ -269,6 +269,7 @@ pub(super) fn removed(
         }
         findings.push(Finding {
             kind: FindingKind::RegistrationRemoved,
+            disposition: FindingDisposition::Observed,
             subject: old.subject.clone(),
             before: Some(registration_text(&old.key)),
             after: after_text,

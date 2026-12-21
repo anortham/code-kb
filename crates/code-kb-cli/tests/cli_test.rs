@@ -375,6 +375,7 @@ fn cli_check_reports_marker_findings_without_shape_changes_and_pages_them_with_c
         .find(|finding| finding["subject"] == "Rating.Stars")
         .unwrap();
     assert_eq!(rating["kind"], "marker_removed", "{rating:#}");
+    assert_eq!(rating["disposition"], "review", "{rating:#}");
     assert_eq!(rating["before"], "[Parameter]", "{rating:#}");
     assert!(rating["after"].is_null(), "{rating:#}");
     assert_eq!(rating["side"], "base", "{rating:#}");
@@ -407,8 +408,46 @@ fn cli_check_reports_marker_findings_without_shape_changes_and_pages_them_with_c
     assert!(page.status.success());
     let page = String::from_utf8(page.stdout).unwrap();
     assert!(page.contains(last_subject), "{page}");
-    assert!(page.contains("no test was run"), "{page}");
-    assert!(page.contains("Coverage limits"), "{page}");
+    assert!(
+        page.contains("observed marker_removed `Card.Title`"),
+        "{page}"
+    );
+    assert!(!page.contains("No linked test"), "{page}");
+    assert!(
+        !page.contains("Tests to run (not run by this check)"),
+        "{page}"
+    );
+    assert!(!page.contains("Run the full test suite."), "{page}");
+
+    let json = run_cli(root, &["--json", "check"]);
+    let mut report: code_kb_core::VerificationReport =
+        serde_json::from_slice(&json.stdout).unwrap();
+    let observed = report
+        .findings
+        .iter_mut()
+        .find(|finding| finding.disposition == code_kb_core::FindingDisposition::Observed)
+        .unwrap();
+    observed.tests.push(code_kb_core::CallingTest {
+        reason: Some("possible use by name only".to_string()),
+        symbol_id: "indexed-candidate".to_string(),
+        name: "PossibleTitleReader".to_string(),
+        path: "UI Tests/TitleTests.cs".to_string(),
+        line: 28,
+        command: Some("dotnet test 'UI Tests/UI Tests.csproj'".to_string()),
+        name_only: true,
+    });
+    let default = code_kb_core::format_verification_report(&report);
+    assert!(!default.contains("PossibleTitleReader"), "{default}");
+    let expanded = code_kb_core::format_verification_report_page(&report, 3, 1);
+    assert!(
+        expanded.contains("Indexed test candidates (not recommendations)"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("PossibleTitleReader"), "{expanded}");
+    assert!(
+        !expanded.contains("Tests to run (not run by this check)"),
+        "{expanded}"
+    );
 
     let fail_on_proven = run_cli(root, &["check", "--fail-on-proven"]);
     assert_eq!(fail_on_proven.status.code(), Some(0));

@@ -104,9 +104,9 @@ Paths below use `C` for `crates/code-kb-core`, `L` for `crates/code-kb-cli`, `E`
 
 **Approach.** Trace `Advisories::collect`, `FoundTests::fill`, `push_empty_shape_guidance` and `push_tests_incomplete`. Route findings currently add a blanket dispatch warning. Separate limitations from instructions to rerun a suite, including when the report contains only findings. Keep the existing shape path independent.
 
-- [ ] A lone registration removal with no consumer link reports the method, path, scope and uncertainty once. An unsupported marker delta stays factual. A known direct use and a qualifying missing convention remain actionable. Never imply a clean edit when evidence is missing.
-- [ ] Mixed reports retain proven sites, test ordering for unrelated shape changes, broader guidance where justified, and the same Stop decisions and exit codes. A factual row cannot consume a top-three action slot. Test zero limit, paging, empty shapes, JSON and CLI/MCP text equality.
-- [ ] Pass `edit_findings_test` and the affected CLI and MCP cases. Hand off using `parallel-lead-commit`.
+- [x] A lone registration removal with no consumer link reports the method, path, scope and uncertainty once. An unsupported marker delta stays factual. A known direct use and a qualifying missing convention remain actionable. Never imply a clean edit when evidence is missing.
+- [x] Mixed reports retain proven sites, test ordering for unrelated shape changes, broader guidance where justified, and the same Stop decisions and exit codes. A factual row cannot consume a top-three action slot. Test zero limit, paging, empty shapes, JSON and CLI/MCP text equality.
+- [x] Pass `edit_findings_test` and the affected CLI and MCP cases. Hand off using `parallel-lead-commit`.
 
 ### P2 · Measure what previous coverage adds on .NET
 

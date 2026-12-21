@@ -56,8 +56,20 @@ pub struct FindingEvidence {
     pub reason: String,
 }
 
+/// Whether a contract change has an outstanding use supported by indexed evidence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingDisposition {
+    #[default]
+    Review,
+    Observed,
+    UpdatedTogether,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    #[serde(default)]
+    pub disposition: FindingDisposition,
     pub kind: FindingKind,
     pub subject: String,
     pub before: Option<String>,
@@ -76,6 +88,7 @@ pub(super) struct Advisories<'a, 'db> {
     pub lister: &'a SiteLister<'db>,
     pub stale: &'a HashSet<String>,
     pub files_complete: bool,
+    pub parameter_changes: HashSet<(String, String)>,
 }
 
 struct Candidate<'a> {
@@ -170,13 +183,12 @@ impl Advisories<'_, '_> {
                 .push("The changed-symbol limit cut the advisory checks.".into());
         }
         findings.truncate(self.slots.saturating_sub(candidates.len()));
-        for route in &findings {
-            found.paths.push(route.path.clone());
-        }
-        if !findings.is_empty() {
+        if findings.iter().any(|route| {
+            self.parameter_changes
+                .contains(&(route.path.clone(), route.subject.clone()))
+        }) {
             found.failures.push(
-                "HTTP clients and tests may reach these registrations through framework dispatch"
-                    .into(),
+                "the handler also changed parameters and framework-dispatched clients may be missing".into(),
             );
         }
         candidates.extend(hints);
@@ -196,6 +208,7 @@ impl Advisories<'_, '_> {
         }
         findings.sort_by_key(|finding| {
             (
+                finding.disposition != FindingDisposition::Review,
                 finding.kind == FindingKind::MissingConvention,
                 finding.tests.is_empty()
                     && (finding.kind == FindingKind::RegistrationRemoved
@@ -251,26 +264,40 @@ impl Advisories<'_, '_> {
     }
 
     fn consumers(&self, finding: &mut Finding, target: &Symbol, found: &mut FoundTests) {
-        found.paths.push(target.path.clone());
         let report =
             match reference_report_for_edit(self.lister.conn, self.lister.root, target, None) {
                 Ok(report) => report,
                 Err(error) => {
                     let message =
                         format!("Could not check consumers of {}: {error}", finding.subject);
-                    found.failures.push(message.clone());
+                    if finding.disposition == FindingDisposition::Review {
+                        found.paths.push(target.path.clone());
+                        found.failures.push(message.clone());
+                    }
                     finding.coverage.push(message);
                     return;
                 }
             };
+        if report.sites.iter().any(|site| {
+            site.label == SiteLabel::Proven
+                || (site.label == SiteLabel::Likely && !site.basis.starts_with("name only"))
+        }) {
+            finding.disposition = FindingDisposition::Review;
+        }
         add_evidence(finding, &report);
+        let review = finding.disposition == FindingDisposition::Review;
+        if review {
+            found.paths.push(target.path.clone());
+        }
         let unchecked = unchecked_site_count(&report);
         if unchecked > 0 {
             let message = format!(
                 "{unchecked} reference sites of {} were not checked in time",
                 finding.subject
             );
-            found.failures.push(message.clone());
+            if review {
+                found.failures.push(message.clone());
+            }
             finding.coverage.push(message);
         }
         let mut walked = if self.budget.spent() {
@@ -328,14 +355,16 @@ impl Advisories<'_, '_> {
         }
         if seen.is_empty() {
             const MISSING: &str = "some findings have no test linked by indexed references";
-            if !found.failures.iter().any(|reason| reason == MISSING) {
+            if review && !found.failures.iter().any(|reason| reason == MISSING) {
                 found.failures.push(MISSING.into());
             }
             finding
                 .coverage
                 .push("Framework dispatch and unindexed tests may be missing.".into());
         }
-        found.add_change(Vec::new(), direct, WalkedTests::default(), walked);
+        if review {
+            found.add_change(Vec::new(), direct, WalkedTests::default(), walked);
+        }
     }
 }
 
@@ -717,6 +746,7 @@ fn marker_changes<'a>(
         out.push(Candidate {
             finding: Finding {
                 kind: FindingKind::MarkerRemoved,
+                disposition: FindingDisposition::Observed,
                 subject: subject(&file.after, new),
                 before: Some(losses.join(", ")),
                 after: None,

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use crate::edit_check::{
-    BaseSource, EditCheck, EditSite, Finding, FindingKind, RevisionSide, ShapeChange,
-    VerificationReport,
+    BaseSource, EditCheck, EditSite, Finding, FindingDisposition, FindingKind, RevisionSide,
+    ShapeChange, VerificationReport,
 };
 use crate::models::{
     AccessCounts, BlastRadiusResult, CallersReportSites, CallingTest, ConstructionSite,
@@ -3147,7 +3147,13 @@ fn render_edit_check_page(
 pub fn format_verification_report(report: &VerificationReport) -> String {
     let mut out = render_edit_check(&report.check, !report.findings.is_empty());
     push_empty_shape_guidance(&mut out, report);
-    push_verification_findings(&mut out, &report.findings, 0, DEFAULT_VERIFICATION_FINDINGS);
+    push_verification_findings(
+        &mut out,
+        &report.findings,
+        0,
+        DEFAULT_VERIFICATION_FINDINGS,
+        false,
+    );
     out
 }
 
@@ -3165,7 +3171,7 @@ pub fn format_verification_report_page(
     }
     let mut out = render_edit_check_page(&report.check, offset, limit, !report.findings.is_empty());
     push_empty_shape_guidance(&mut out, report);
-    push_verification_findings(&mut out, &report.findings, offset, limit);
+    push_verification_findings(&mut out, &report.findings, offset, limit, true);
     out
 }
 
@@ -3191,7 +3197,13 @@ fn push_empty_shape_guidance(out: &mut String, report: &VerificationReport) {
     }
 }
 
-fn push_verification_findings(out: &mut String, findings: &[Finding], offset: usize, limit: usize) {
+fn push_verification_findings(
+    out: &mut String,
+    findings: &[Finding],
+    offset: usize,
+    limit: usize,
+    expanded: bool,
+) {
     if findings.is_empty() {
         return;
     }
@@ -3204,7 +3216,7 @@ fn push_verification_findings(out: &mut String, findings: &[Finding], offset: us
         page_caption(out, findings.len(), start, end, offset);
     }
     for finding in &findings[start..end] {
-        push_verification_finding(out, finding);
+        push_verification_finding(out, finding, expanded);
     }
     if end < findings.len() {
         out.push_str(&format!(
@@ -3215,7 +3227,7 @@ fn push_verification_findings(out: &mut String, findings: &[Finding], offset: us
     }
 }
 
-fn push_verification_finding(out: &mut String, finding: &Finding) {
+fn push_verification_finding(out: &mut String, finding: &Finding, expanded: bool) {
     let before = finding
         .before
         .as_deref()
@@ -3232,14 +3244,68 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
     } else {
         format!(": {before} → {after}")
     };
-    out.push_str(&format!(
-        "  {} `{}` [{path}:{}; {}]{transition}\n",
+    let heading = format!(
+        "  {} {} `{}` [{path}:{}; {}]{transition}",
+        finding_disposition_name(&finding.disposition),
         finding_kind_name(&finding.kind),
         on_one_line(&finding.subject),
         finding.line,
         revision_side_name(&finding.side),
-    ));
+    );
 
+    match finding.disposition {
+        FindingDisposition::Observed => {
+            out.push_str(&heading);
+            if let Some(scope) = finding.evidence.first().and_then(|evidence| {
+                evidence
+                    .reason
+                    .rsplit_once(" in scope ")
+                    .map(|(_, scope)| on_one_line(scope))
+                    .filter(|scope| !scope.is_empty())
+            }) {
+                out.push_str(&format!("; scope: {scope}"));
+            }
+            if let Some(limit) = finding.coverage.first() {
+                out.push_str(&format!("; limit: {}", on_one_line(limit)));
+                if finding.coverage.len() > 1 {
+                    out.push_str(&format!("; {} more limits", finding.coverage.len() - 1));
+                }
+            }
+            out.push('\n');
+            if expanded {
+                push_indexed_finding_details(out, finding, false);
+            }
+        }
+        FindingDisposition::UpdatedTogether => {
+            out.push_str(&heading);
+            for evidence in finding.evidence.iter().take(VERIFICATION_EVIDENCE_LISTED) {
+                out.push_str(&format!(
+                    "; {}:{} ({})",
+                    on_one_line(&evidence.path),
+                    evidence.line,
+                    revision_side_name(&evidence.side),
+                ));
+            }
+            if finding.evidence.len() > VERIFICATION_EVIDENCE_LISTED {
+                out.push_str(&format!(
+                    "; {} more evidence locations",
+                    finding.evidence.len() - VERIFICATION_EVIDENCE_LISTED
+                ));
+            }
+            out.push_str("; the edits occurred together.\n");
+            if expanded {
+                push_indexed_finding_details(out, finding, false);
+            }
+        }
+        FindingDisposition::Review => {
+            out.push_str(&heading);
+            out.push('\n');
+            push_indexed_finding_details(out, finding, true);
+        }
+    }
+}
+
+fn push_indexed_finding_details(out: &mut String, finding: &Finding, recommend_tests: bool) {
     let evidence_shown = finding.evidence.len().min(VERIFICATION_EVIDENCE_LISTED);
     for (index, evidence) in finding.evidence[..evidence_shown].iter().enumerate() {
         let reason = if evidence.reason.is_empty() {
@@ -3265,11 +3331,12 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
             finding.evidence.len() - evidence_shown
         ));
     }
-
     let tests_shown = finding.tests.len().min(VERIFICATION_TESTS_LISTED);
-    if tests_shown > 0 {
+    if tests_shown > 0 && recommend_tests {
         out.push_str("    Tests to run (not run by this check):\n");
-    } else {
+    } else if tests_shown > 0 {
+        out.push_str("    Indexed test candidates (not recommendations):\n");
+    } else if recommend_tests {
         out.push_str("    No linked test in this evidence (no test was run).\n");
     }
     for test in &finding.tests[..tests_shown] {
@@ -3292,11 +3359,15 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
     }
     if tests_shown < finding.tests.len() {
         out.push_str(&format!(
-            "    … {} more tests\n",
-            finding.tests.len() - tests_shown
+            "    … {} more {}\n",
+            finding.tests.len() - tests_shown,
+            if recommend_tests {
+                "tests"
+            } else {
+                "indexed test candidates"
+            }
         ));
     }
-
     let coverage_shown = finding.coverage.len().min(VERIFICATION_EVIDENCE_LISTED);
     if coverage_shown > 0 {
         let coverage = finding.coverage[..coverage_shown]
@@ -3311,6 +3382,14 @@ fn push_verification_finding(out: &mut String, finding: &Finding) {
             format!(" {more} more coverage limits")
         };
         out.push_str(&format!("    Coverage limits: {coverage}{folded}\n"));
+    }
+}
+
+fn finding_disposition_name(disposition: &FindingDisposition) -> &'static str {
+    match disposition {
+        FindingDisposition::Review => "review",
+        FindingDisposition::Observed => "observed",
+        FindingDisposition::UpdatedTogether => "updated_together",
     }
 }
 

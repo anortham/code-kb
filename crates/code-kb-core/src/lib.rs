@@ -30,8 +30,8 @@ pub use db::{
 };
 pub use edit_check::{
     BaseRequest, BaseSource, BlockedSite, EditCheck, EditCheckError, EditLimits, EditSite, Finding,
-    FindingEvidence, FindingKind, PendingCheck, RevisionSide, SessionLock, SessionState,
-    ShapeChange, VerificationReport, any_site_edited, head_commit, is_session_id,
+    FindingDisposition, FindingEvidence, FindingKind, PendingCheck, RevisionSide, SessionLock,
+    SessionState, ShapeChange, VerificationReport, any_site_edited, head_commit, is_session_id,
     latest_session_base, lock_session, mark_sites, prune_sessions, read_session,
     record_session_base, write_session,
 };

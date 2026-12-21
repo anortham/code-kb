@@ -340,3 +340,74 @@ fn a_direct_test_site_survives_the_consumer_evidence_cap() {
         "{evidence:#?}"
     );
 }
+
+#[test]
+fn a_lone_marker_or_route_delta_does_not_request_tests_even_with_a_runner() {
+    let routes = "from flask import Flask\napp = Flask('shop')\ndef ship(): return 'ok'\napp.add_url_rule('/ship', view_func=ship, methods=['GET', 'POST'])\n";
+    let repo = Repo::new(&[
+        (PATH, COMPONENT),
+        ("app.py", routes),
+        ("pytest.ini", "[pytest]\n"),
+        ("UI.csproj", PROJECT),
+    ]);
+    repo.write(PATH, &COMPONENT.replace("[Parameter]", ""));
+    repo.write("app.py", &routes.replace(", 'POST'", ""));
+    let report = repo.report();
+    assert_eq!(report.findings.len(), 2, "{report:#?}");
+    assert!(
+        report.check.changes.is_empty(),
+        "{:?}",
+        report.check.changes
+    );
+    assert!(report.check.tests.is_empty());
+    assert!(report.check.tests_incomplete.is_empty(), "{report:#?}");
+    assert!(report.check.broader_test_command.is_none());
+    for finding in report.findings {
+        let mut json = serde_json::to_value(&finding).unwrap();
+        assert_eq!(json["disposition"], "observed");
+        json.as_object_mut().unwrap().remove("disposition");
+        let historical: code_kb_core::Finding = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(historical).unwrap()["disposition"],
+            "review"
+        );
+    }
+}
+
+#[test]
+fn a_review_precedes_observations_and_retains_the_existing_shape_block() {
+    let mut page = String::from("from flask import Flask\napp = Flask('demo')\n");
+    for n in 0..4 {
+        page += &format!("@app.post('/t{n}')\ndef send{n}(): return 'ok'\n");
+    }
+    let repo = Repo::new(&[
+        ("routes.py", &page),
+        (PATH, COMPONENT),
+        (TEST_PATH, TEST),
+        ("UI Tests/UI Tests.csproj", PROJECT),
+        ("api.py", "def store(value): pass\ndef update(): store(1)\n"),
+    ]);
+    repo.write("routes.py", &page.replace("@app.post", "@app.get"));
+    repo.write(PATH, &COMPONENT.replace("[Parameter]", ""));
+    repo.write(
+        "api.py",
+        "def store(value, key): pass\ndef update(): store(1)\n",
+    );
+    let report = repo.report();
+    assert_eq!(report.findings.len(), 5, "{report:#?}");
+    assert_eq!(report.findings[0].kind, FindingKind::MarkerRemoved);
+    assert_eq!(
+        serde_json::to_value(&report.findings[0]).unwrap()["disposition"],
+        "review"
+    );
+    assert_eq!(report.check.changes[0].proven.len(), 1);
+    assert_eq!(report.check.tests.len(), 1);
+    assert!(report.check.tests[0].contains("RatingTests.CustomStarCount"));
+    assert!(
+        !report
+            .check
+            .tests_incomplete
+            .iter()
+            .any(|reason| reason.contains("HTTP"))
+    );
+}

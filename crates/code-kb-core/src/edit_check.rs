@@ -46,7 +46,9 @@ use crate::workspace::{Workspace, is_hard_excluded};
 use arms::Verdict;
 use binding::{OverloadBinding, TypedOverloads};
 use fields::FieldChange;
-pub use findings::{Finding, FindingEvidence, FindingKind, RevisionSide, VerificationReport};
+pub use findings::{
+    Finding, FindingDisposition, FindingEvidence, FindingKind, RevisionSide, VerificationReport,
+};
 use git::{ChangedFile, Git, Hunks};
 pub use session::{
     BlockedSite, SessionLock, SessionState, any_site_edited, is_session_id, latest_session_base,
@@ -508,6 +510,7 @@ impl PendingCheck {
         let mut lister = SiteLister::new(conn, root, &base_index.conn, &base_index.tree, &hunks);
         lister.walk_tests = walk_tests;
         let mut found = FoundTests::default();
+        let mut parameter_changes = HashSet::new();
         let total = candidates.len();
         for (checked, candidate) in candidates.into_iter().enumerate() {
             if budget.spent() {
@@ -519,6 +522,10 @@ impl PendingCheck {
             }
             match lister.list(&candidate) {
                 Ok(listed) => {
+                    if verify && matches!(candidate.what, What::Parameters { .. }) {
+                        parameter_changes
+                            .insert((candidate.path.clone(), candidate.display.clone()));
+                    }
                     found.paths.push(candidate.path.clone());
                     found.add_change(
                         listed.preferred_tests,
@@ -557,6 +564,7 @@ impl PendingCheck {
                 lister: &lister,
                 stale: &stale,
                 files_complete,
+                parameter_changes,
             }
             .collect(&detector, &compared, &mut check, &mut found)
         } else {
