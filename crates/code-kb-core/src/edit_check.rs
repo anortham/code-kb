@@ -523,8 +523,7 @@ impl PendingCheck {
             match lister.list(&candidate) {
                 Ok(listed) => {
                     if verify && matches!(candidate.what, What::Parameters { .. }) {
-                        parameter_changes
-                            .insert((candidate.path.clone(), candidate.display.clone()));
+                        parameter_changes.insert(candidate.subject.symbol_id.clone());
                     }
                     found.paths.push(candidate.path.clone());
                     found.add_change(
@@ -576,7 +575,7 @@ impl PendingCheck {
 }
 
 /// What the walk from the callers of one change's proven and likely sites found.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct WalkedTests {
     tests: Vec<CallingTest>,
     paths: Vec<String>,

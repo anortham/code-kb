@@ -1,5 +1,5 @@
 mod verification;
-use code_kb_core::{FindingKind, RevisionSide};
+use code_kb_core::{FindingDisposition, FindingKind, RevisionSide, format_verification_report};
 use std::fs;
 use verification::Repo;
 
@@ -37,6 +37,7 @@ fn flask_post_removal_is_reported_once_with_get_and_openapi_still_present() {
     assert_eq!(report.findings.len(), 1, "{report:#?}");
     let finding = &report.findings[0];
     assert_eq!(finding.kind, FindingKind::RegistrationRemoved);
+    assert_eq!(finding.disposition, FindingDisposition::Observed);
     assert_eq!(finding.subject, "create");
     assert!(
         finding
@@ -54,6 +55,14 @@ fn flask_post_removal_is_reported_once_with_get_and_openapi_still_present() {
         })
     );
     assert!(finding.tests.is_empty(), "{finding:#?}");
+    let text = format_verification_report(&report);
+    assert!(text.contains("scope: local:app.py:app."), "{text}");
+    assert_eq!(text.matches("POST /create").count(), 1, "{text}");
+    assert!(
+        !text.contains("Tests to run (not run by this check)"),
+        "{text}"
+    );
+    assert!(!text.contains("Run the full test suite."), "{text}");
 
     repo.write("app.py", FLASK_ROUTE);
     assert!(repo.report().findings.is_empty());
@@ -96,6 +105,128 @@ fn a_matching_registration_on_a_different_flask_app_does_not_cover_the_removal()
     assert!(finding.evidence.iter().any(|evidence| {
         evidence.reason.contains("create_first") || evidence.reason.contains("app_a")
     }));
+}
+
+#[test]
+fn one_factory_links_removed_route_candidates_to_its_own_build_tests() {
+    let source = r#"package demo
+import "net/http"
+func send(http.ResponseWriter, *http.Request) {}
+func NewShop() http.Handler {
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /cart", send)
+    mux.HandleFunc("POST /cart", send)
+    return mux
+}
+func NewOther() http.Handler {
+    mux := http.NewServeMux()
+    mux.HandleFunc("POST /cart", send)
+    return mux
+}
+"#;
+    let tests = r#"package demo
+import "testing"
+func TestBuilder(t *testing.T) { _ = NewShop() }
+func TestOther(t *testing.T) { _ = NewOther() }
+"#;
+    let repo = Repo::new(&[
+        ("go.mod", "module demo\ngo 1.24\n"),
+        ("cart.go", source),
+        ("cart_test.go", tests),
+    ]);
+    repo.write(
+        "cart.go",
+        &source.replace("    mux.HandleFunc(\"POST /cart\", send)\n", ""),
+    );
+
+    let report = repo.report();
+
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let route = &report.findings[0];
+    assert_eq!(route.kind, FindingKind::RegistrationRemoved);
+    assert_eq!(route.subject, "NewShop");
+    assert_eq!(route.tests.len(), 1, "{route:#?}");
+    assert_eq!(route.tests[0].name, "TestBuilder");
+    assert!(
+        route.tests[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("registration callable")
+    );
+    assert!(
+        route.tests[0]
+            .command
+            .as_deref()
+            .unwrap()
+            .contains("TestBuilder")
+    );
+    assert!(report.check.tests.is_empty());
+    assert!(route.tests.iter().all(|test| test.name != "TestOther"));
+}
+
+#[test]
+fn ambiguous_overloaded_route_callables_do_not_inherit_each_others_tests() {
+    let before = r#"import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/items")
+class ItemsController {
+    @PostMapping("/one")
+    String create(String name) { return name; }
+
+    @PostMapping("/two")
+    String create(int id) { return Integer.toString(id); }
+}
+"#;
+    let repo = Repo::new(&[("ItemsController.java", before)]);
+    repo.write(
+        "ItemsController.java",
+        &before.replace("    @PostMapping(\"/one\")\n", ""),
+    );
+
+    let report = repo.report();
+
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let route = &report.findings[0];
+    assert_eq!(route.kind, FindingKind::RegistrationRemoved);
+    assert!(
+        route
+            .coverage
+            .iter()
+            .any(|reason| reason.contains("could not be paired uniquely"))
+    );
+    assert!(route.tests.is_empty(), "{route:#?}");
+}
+
+#[test]
+fn a_module_level_route_has_no_callable_owner_to_search() {
+    let before = r#"from flask import Flask
+app = Flask(__name__)
+def submit(): return "ok"
+app.add_url_rule("/submit", view_func=submit, methods=["POST"])
+"#;
+    let tests = r#"def test_submit():
+    app.test_client().post("/submit")
+"#;
+    let repo = Repo::new(&[("app.py", before), ("tests/test_client.py", tests)]);
+    repo.write(
+        "app.py",
+        &before.replace("methods=[\"POST\"]", "methods=[\"GET\"]"),
+    );
+
+    let report = repo.report();
+
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let route = &report.findings[0];
+    assert_eq!(route.kind, FindingKind::RegistrationRemoved);
+    assert!(route.tests.is_empty(), "{route:#?}");
+    assert!(report.check.tests.is_empty());
+    assert!(
+        route
+            .coverage
+            .iter()
+            .any(|reason| reason.contains("HTTP client/test reachability is not established"))
+    );
 }
 
 const APPLICATION: &str = "from flask import Flask\n\napp = Flask(__name__)\n";

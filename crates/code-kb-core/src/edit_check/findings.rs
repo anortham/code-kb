@@ -1,5 +1,6 @@
 //! Advisory evidence for explicit diff checks. These findings never participate in Stop.
 mod conventions;
+mod selection;
 
 use super::{
     Budget, ComparedFile, Detector, EditCheck, FoundTests, Row, SiteLister, WalkedTests,
@@ -8,7 +9,6 @@ use super::{
 use crate::models::{CallingTest, ReferenceReport, SiteLabel, Symbol};
 use crate::queries::{QueryError, find_sibling_conventions, has_table};
 use crate::reference_report::{reference_report_for_edit, unchecked_site_count};
-use crate::test_commands::CommandFinder;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -88,7 +88,7 @@ pub(super) struct Advisories<'a, 'db> {
     pub lister: &'a SiteLister<'db>,
     pub stale: &'a HashSet<String>,
     pub files_complete: bool,
-    pub parameter_changes: HashSet<(String, String)>,
+    pub parameter_changes: HashSet<String>,
 }
 
 struct Candidate<'a> {
@@ -123,7 +123,7 @@ impl Advisories<'_, '_> {
         if !moves_known {
             check.cuts.push("The diff is incomplete. Potential moves prevent checking additions and HTTP registrations.".into());
         }
-        let mut findings = Vec::new();
+        let mut removed = Vec::new();
         if moves_known && !self.budget.spent() {
             let changed: Vec<_> = files.iter().map(|file| &file.changed).collect();
             match super::registrations::removed(
@@ -133,7 +133,7 @@ impl Advisories<'_, '_> {
                 &mut check.cuts,
                 self.slots,
             ) {
-                Ok(routes) => findings = routes,
+                Ok(routes) => removed = routes,
                 Err(error) => check
                     .cuts
                     .push(format!("HTTP registrations could not be compared: {error}")),
@@ -176,20 +176,27 @@ impl Advisories<'_, '_> {
         }
         let hints = history.map(|history| history.hints).unwrap_or_default();
         if candidates.len() <= self.slots
-            && candidates.len() + hints.len() + findings.len() > self.slots
+            && candidates.len() + hints.len() + removed.len() > self.slots
         {
             check
                 .cuts
                 .push("The changed-symbol limit cut the advisory checks.".into());
         }
-        findings.truncate(self.slots.saturating_sub(candidates.len()));
-        if findings.iter().any(|route| {
-            self.parameter_changes
-                .contains(&(route.path.clone(), route.subject.clone()))
-        }) {
-            found.failures.push(
-                "the handler also changed parameters and framework-dispatched clients may be missing".into(),
+        let mut selection = selection::Selection::default();
+        let mut findings = Vec::new();
+        for route in removed
+            .into_iter()
+            .take(self.slots.saturating_sub(candidates.len()))
+        {
+            let mut finding = route.finding;
+            selection.registration(
+                self,
+                &files,
+                route.base_symbol_id.as_deref(),
+                &mut finding,
+                found,
             );
+            findings.push(finding);
         }
         candidates.extend(hints);
         for Candidate {
@@ -203,7 +210,7 @@ impl Advisories<'_, '_> {
                     .push(self.budget.cut("all advisory subjects were checked"));
                 break;
             }
-            self.consumers(&mut finding, target, found);
+            self.consumers(&mut finding, target, found, &mut selection);
             findings.push(finding);
         }
         findings.sort_by_key(|finding| {
@@ -263,7 +270,13 @@ impl Advisories<'_, '_> {
         usable
     }
 
-    fn consumers(&self, finding: &mut Finding, target: &Symbol, found: &mut FoundTests) {
+    fn consumers(
+        &self,
+        finding: &mut Finding,
+        target: &Symbol,
+        found: &mut FoundTests,
+        selection: &mut selection::Selection,
+    ) {
         let report =
             match reference_report_for_edit(self.lister.conn, self.lister.root, target, None) {
                 Ok(report) => report,
@@ -300,71 +313,7 @@ impl Advisories<'_, '_> {
             }
             finding.coverage.push(message);
         }
-        let mut walked = if self.budget.spent() {
-            WalkedTests {
-                failure: Some(format!(
-                    "time ran out before walking callers of {}",
-                    finding.subject
-                )),
-                ..Default::default()
-            }
-        } else {
-            self.lister
-                .walked_tests(&report)
-                .unwrap_or_else(|error| WalkedTests {
-                    failure: Some(format!(
-                        "could not walk callers of {}: {error}",
-                        finding.subject
-                    )),
-                    ..Default::default()
-                })
-        };
-        let mut direct = report.tests;
-        let mut finder = CommandFinder::new(self.lister.root);
-        for test in direct.iter_mut().chain(&mut walked.tests) {
-            test.command = test
-                .command
-                .take()
-                .and_then(|command| finder.scoped_test(&test.path, command));
-        }
-        for test in &mut direct {
-            test.reason = Some(if test.name_only {
-                format!("possible use of {} by name only", finding.subject)
-            } else {
-                format!("direct call or use of {}", finding.subject)
-            });
-        }
-        for test in &mut walked.tests {
-            test.reason = Some(format!("reaches {} through a caller", finding.subject));
-        }
-        let mut seen = HashSet::new();
-        let distinct = direct
-            .iter()
-            .chain(&walked.tests)
-            .filter(|test| seen.insert((&test.path, test.line)));
-        for test in distinct {
-            if finding.tests.len() < MAX_TEST_EXAMPLES {
-                finding.tests.push(test.clone());
-            }
-        }
-        if seen.len() > MAX_TEST_EXAMPLES {
-            finding.coverage.push(format!(
-                "Showing {MAX_TEST_EXAMPLES} of {} related tests here.",
-                seen.len()
-            ));
-        }
-        if seen.is_empty() {
-            const MISSING: &str = "some findings have no test linked by indexed references";
-            if review && !found.failures.iter().any(|reason| reason == MISSING) {
-                found.failures.push(MISSING.into());
-            }
-            finding
-                .coverage
-                .push("Framework dispatch and unindexed tests may be missing.".into());
-        }
-        if review {
-            found.add_change(Vec::new(), direct, WalkedTests::default(), walked);
-        }
+        selection.member(self, target, finding, found, report);
     }
 }
 

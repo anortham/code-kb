@@ -68,6 +68,7 @@ struct Registration {
     target_key: Option<String>,
     target_name: Option<String>,
     target_kind: Option<String>,
+    containing_symbol_id: Option<String>,
     route_marker: Option<String>,
     scope_display: String,
 }
@@ -98,7 +99,13 @@ struct RawRegistration {
     target_parent: Option<String>,
     target_parent_kind: Option<String>,
     target_grandparent: Option<String>,
+    containing_symbol_id: Option<String>,
     metadata: Option<String>,
+}
+
+pub(super) struct RemovedRegistration {
+    pub(super) finding: Finding,
+    pub(super) base_symbol_id: Option<String>,
 }
 
 struct Scope {
@@ -113,7 +120,7 @@ pub(super) fn removed(
     budget: &Budget,
     cuts: &mut Vec<String>,
     slots: usize,
-) -> Result<Vec<Finding>, QueryError> {
+) -> Result<Vec<RemovedRegistration>, QueryError> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -267,29 +274,33 @@ pub(super) fn removed(
                 other.line
             ));
         }
-        findings.push(Finding {
-            kind: FindingKind::RegistrationRemoved,
-            disposition: FindingDisposition::Observed,
-            subject: old.subject.clone(),
-            before: Some(registration_text(&old.key)),
-            after: after_text,
-            path: old.source_path.clone(),
-            line: old.line,
-            side: RevisionSide::Base,
-            evidence,
-            tests: Vec::new(),
-            coverage,
+        findings.push(RemovedRegistration {
+            finding: Finding {
+                kind: FindingKind::RegistrationRemoved,
+                disposition: FindingDisposition::Observed,
+                subject: old.subject.clone(),
+                before: Some(registration_text(&old.key)),
+                after: after_text,
+                path: old.source_path.clone(),
+                line: old.line,
+                side: RevisionSide::Base,
+                evidence,
+                tests: Vec::new(),
+                coverage,
+            },
+            base_symbol_id: old.containing_symbol_id.clone(),
         });
         if findings.len() > slots {
             break;
         }
     }
     findings.sort_by(|a, b| {
-        a.path
-            .cmp(&b.path)
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.subject.cmp(&b.subject))
-            .then_with(|| a.before.cmp(&b.before))
+        a.finding
+            .path
+            .cmp(&b.finding.path)
+            .then_with(|| a.finding.line.cmp(&b.finding.line))
+            .then_with(|| a.finding.subject.cmp(&b.finding.subject))
+            .then_with(|| a.finding.before.cmp(&b.finding.before))
     });
     Ok(findings)
 }
@@ -421,6 +432,7 @@ fn load_side(
                 .map(|verb| format!("{verb} {route}"))
                 .unwrap_or_else(|| route.clone())
         });
+        let containing_symbol_id = route_callable.then_some(row.containing_symbol_id).flatten();
         side.entries.push(Registration {
             key: RegistrationKey {
                 scope: scope.key,
@@ -433,6 +445,7 @@ fn load_side(
             target_key,
             target_name: row.target_name,
             target_kind: row.target_kind,
+            containing_symbol_id,
             route_marker: marker,
             scope_display: scope.display,
         });
@@ -453,7 +466,8 @@ fn raw_registrations(
     let sql = format!(
         "SELECT sf.path, sf.language, sf.pattern_id, sf.start_line,
                 sf.start_byte, sf.end_byte, sf.metadata_json,
-                target.name, target.kind, parent.name, parent.kind, grandparent.name
+                target.name, target.kind, parent.name, parent.kind, grandparent.name,
+                sf.containing_symbol_id
          FROM structural_facts sf
          LEFT JOIN symbols target ON target.symbol_id = sf.containing_symbol_id
          LEFT JOIN symbols parent ON parent.symbol_id = target.parent_symbol_id
@@ -487,6 +501,7 @@ fn raw_registrations(
                     target_parent: row.get(9)?,
                     target_parent_kind: row.get(10)?,
                     target_grandparent: row.get(11)?,
+                    containing_symbol_id: row.get(12)?,
                 })
             },
         )?
