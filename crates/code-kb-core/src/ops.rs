@@ -20,8 +20,9 @@ use crate::models::{
 use crate::module_initialization::tests_from_python_module_initializers;
 use crate::queries::{self, QueryError};
 use crate::reference_report::{
-    overload_group, reference_report_for_impact, reference_report_for_impact_within,
-    select_reference_target, split_by_access, tests_at, unchecked_site_count,
+    ImpactReporter, overload_group, reference_report_for_impact,
+    reference_report_for_impact_within, select_reference_target, split_by_access, tests_at,
+    unchecked_site_count,
 };
 use crate::slicer::{self, SliceError};
 use crate::sync::{self, SyncError};
@@ -273,7 +274,9 @@ pub fn lookup_symbols_op(
     let named_exactly = names.iter().any(has_query_name);
     let mut ranked = Vec::new();
     if limit > 0 && plain && !named_exactly && facts.is_empty() {
-        ensure_fts_index_path(db_path)?;
+        if !crate::db::fts_index_is_ready(conn) {
+            ensure_fts_index_path(db_path)?;
+        }
         ranked = queries::fts_search_symbols_scoped(
             conn,
             query,
@@ -788,16 +791,28 @@ fn overload_selectors(
 /// The byte and line where the decorators above a Python symbol begin: julie starts the symbol at
 /// its `def` or `class` line and records the decorated block as a `decorated_definition` fact.
 fn decorated_start(conn: &Connection, symbol: &Symbol) -> Option<(usize, usize)> {
+    let use_file_id =
+        !symbol.file_id.is_empty() && queries::has_column(conn, "structural_facts", "file_id");
+    let (sql, key) = if use_file_id {
+        (
+            "SELECT start_byte, start_line FROM structural_facts
+             WHERE file_id = ?1 AND pattern_id LIKE '%.decorated_definition.%'
+               AND end_byte = ?2 AND start_byte < ?3
+             ORDER BY start_byte DESC LIMIT 1",
+            symbol.file_id.as_str(),
+        )
+    } else {
+        (
+            "SELECT start_byte, start_line FROM structural_facts
+             WHERE path = ?1 AND pattern_id LIKE '%.decorated_definition.%'
+               AND end_byte = ?2 AND start_byte < ?3
+             ORDER BY start_byte DESC LIMIT 1",
+            symbol.path.as_str(),
+        )
+    };
     conn.query_row(
-        "SELECT start_byte, start_line FROM structural_facts
-         WHERE path = ?1 AND pattern_id LIKE '%.decorated_definition.%'
-           AND end_byte = ?2 AND start_byte < ?3
-         ORDER BY start_byte DESC LIMIT 1",
-        rusqlite::params![
-            symbol.path,
-            symbol.end_byte as i64,
-            symbol.start_byte as i64
-        ],
+        sql,
+        rusqlite::params![key, symbol.end_byte as i64, symbol.start_byte as i64],
         |row| {
             Ok((
                 row.get::<_, i64>(0)? as usize,
@@ -1636,6 +1651,7 @@ fn file_blast_radius_within(
     let mut callers = Vec::new();
     let mut module_constructor_callers = Vec::new();
     let mut module_tests_truncated = false;
+    let mut reporter = ImpactReporter::new(conn, &workspace.root);
     let unchecked = queries::visit_file_report_targets(
         conn,
         &[file],
@@ -1644,9 +1660,7 @@ fn file_blast_radius_within(
             let left = deadline
                 .saturating_duration_since(std::time::Instant::now())
                 .min(limits.report);
-            let Ok(report) =
-                reference_report_for_impact_within(conn, &workspace.root, &target, left)
-            else {
+            let Ok(report) = reporter.report_within(&target, left) else {
                 gaps.failed += 1;
                 return Ok(());
             };
@@ -1830,8 +1844,9 @@ fn with_report_tests(
     let walked_callers = !res.impacted_symbols.is_empty();
     let mut added = Vec::new();
     let mut gaps = ReportGaps::default();
+    let mut reporter = ImpactReporter::new(conn, &workspace.root);
     for target in &targets {
-        let Ok(report) = reference_report_for_impact(conn, &workspace.root, target) else {
+        let Ok(report) = reporter.report_within(target, FILE_REPORT_TIME_LIMIT) else {
             gaps.failed += 1;
             continue;
         };

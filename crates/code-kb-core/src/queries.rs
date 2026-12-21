@@ -274,9 +274,8 @@ fn generated_lambda_predicate(alias: &str) -> String {
 }
 
 /// Load up to `limit_per_file` top-level definitions for each file the outline lists by name.
-/// Files deeper than `depth` are filtered out in SQLite to keep memory strictly bounded. The
-/// unary `+` keeps the overload check on the name index: the parent index would walk every
-/// top-level symbol of the repository for each row.
+/// Files deeper than `depth` are filtered out in SQLite to keep memory strictly bounded. Overloads
+/// sharing `(path, name, kind, parent_symbol_id)` are collapsed with `RANK()` on `start_line`.
 pub fn load_scoped_outline_symbols(
     conn: &Connection,
     path_filter: Option<&str>,
@@ -324,26 +323,30 @@ pub fn load_outline_symbols(
     };
     let sql = format!(
         "WITH {files},
-        ranked AS (
+        deduped AS (
             SELECT s.symbol_id, s.file_id, s.path, s.language, s.name, s.kind, s.signature, s.doc_comment,
                    s.visibility, s.parent_symbol_id, s.start_line, s.start_column, s.end_line, s.end_column,
                    s.start_byte, s.end_byte, s.body_start_line, s.body_start_column, s.body_end_line,
                    s.body_end_column, s.body_start_byte, s.body_end_byte, s.body_hash, s.semantic_group,
                    s.is_test, s.test_container,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY s.path ORDER BY (s.is_test = 1 OR s.test_container = 1), s.start_line ASC
-                   ) as rn
+                   RANK() OVER (
+                       PARTITION BY s.path, s.name, s.kind, s.parent_symbol_id
+                       ORDER BY s.start_line ASC
+                   ) AS overload_rank
             FROM symbols s
             JOIN outline_files bf ON s.path = bf.path
             WHERE s.kind IN {OUTLINE_KINDS}
               AND {top}
               AND NOT {lambda}
+        ),
+        ranked AS (
+            SELECT s.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY s.path ORDER BY (s.is_test = 1 OR s.test_container = 1), s.start_line ASC
+                   ) as rn
+            FROM deduped s
+            WHERE s.overload_rank = 1
               AND {public}
-              AND NOT EXISTS (SELECT 1 FROM symbols overload
-                              WHERE +overload.path = s.path AND overload.name = s.name
-                                AND overload.kind = s.kind
-                                AND +overload.parent_symbol_id IS s.parent_symbol_id
-                                AND overload.start_line < s.start_line)
         )
         SELECT symbol_id, file_id, path, language, name, kind, signature, doc_comment,
                visibility, parent_symbol_id, start_line, start_column, end_line, end_column,
@@ -823,7 +826,9 @@ fn search_symbols_sql(
         anonymous_class_predicate("s")
     ));
 
-    if !variables_wanted {
+    // When `use_trigram` is true, `fts_index_is_ready` already holds and `symbol_names_tri`
+    // excludes local variables at index time.
+    if !variables_wanted && !use_trigram {
         sql.push_str(&format!(" AND NOT {}", local_variable_predicate("s")));
     }
 
@@ -1661,13 +1666,21 @@ fn document_link_exclusion() -> String {
 }
 
 fn candidate_filters(searching_variables: bool, include_tests: bool) -> String {
+    candidate_filters_with(searching_variables, include_tests, false)
+}
+
+fn candidate_filters_with(
+    searching_variables: bool,
+    include_tests: bool,
+    fts_excludes_locals: bool,
+) -> String {
     let mut sql = format!(
         " AND {KIND_FILTER}
           AND (:path IS NULL OR replace(s.path, '\\', '/') = :path COLLATE NOCASE OR replace(s.path, '\\', '/') LIKE :path_like || '/%' ESCAPE '\\' OR replace(s.path, '\\', '/') LIKE '%/' || :path_like ESCAPE '\\')",
     );
     sql.push_str(&document_link_exclusion());
     sql.push_str(&format!(" AND NOT {}", anonymous_class_predicate("s")));
-    if !searching_variables {
+    if !searching_variables && !fts_excludes_locals {
         sql.push_str(&format!(" AND NOT {}", local_variable_predicate("s")));
     }
     if !include_tests {
@@ -1739,7 +1752,9 @@ pub(crate) fn collect_search_candidates(
     let path_like = escaped_path.as_deref();
     let kind_val = norm_kind.as_deref();
     let columns = candidate_columns(conn);
+    let fts_ready = crate::db::fts_index_is_ready(conn);
     let filters = candidate_filters(searching_variables, include_tests);
+    let fts_filters = candidate_filters_with(searching_variables, include_tests, fts_ready);
     let word_cap = (limit * 4).clamp(40, 160);
     let name_cap = (limit * 2).clamp(20, 40);
 
@@ -1773,7 +1788,7 @@ pub(crate) fn collect_search_candidates(
         format!(
             "SELECT {columns} FROM symbol_names_tri
              CROSS JOIN symbols s ON s.rowid = symbol_names_tri.rowid
-             WHERE symbol_names_tri MATCH :exact AND length(s.name) = length(:query) {filters}
+             WHERE symbol_names_tri MATCH :exact AND length(s.name) = length(:query) {fts_filters}
              ORDER BY s.path ASC, s.start_line ASC LIMIT {MAX_RESULT_LIMIT}"
         )
     } else {
@@ -1880,7 +1895,7 @@ pub(crate) fn collect_search_candidates(
                 snippet(symbols_fts, 0, '[', ']', '...', 12) AS name_snippet
          FROM symbols_fts
          CROSS JOIN symbols s ON s.rowid = symbols_fts.rowid
-         WHERE symbols_fts MATCH :match {filters}
+         WHERE symbols_fts MATCH :match {fts_filters}
          ORDER BY (s.kind = 'import') ASC, (s.language IN ({doc_langs})) ASC, {not_doc} DESC, (s.name = :query COLLATE NOCASE) DESC, rank_score ASC LIMIT {word_cap}",
         doc_langs = documentation_language_list(),
         not_doc = not_documentation(conn, "s")
@@ -1949,7 +1964,7 @@ pub(crate) fn collect_search_candidates(
         let name_sql = format!(
             "SELECT {columns} FROM symbol_names_tri
              CROSS JOIN symbols s ON s.rowid = symbol_names_tri.rowid
-             WHERE symbol_names_tri MATCH :match {filters}
+             WHERE symbol_names_tri MATCH :match {fts_filters}
              ORDER BY bm25(symbol_names_tri) ASC, length(s.name) ASC, s.path ASC LIMIT {name_cap}"
         );
         let name_rows = conn
@@ -3237,37 +3252,6 @@ pub fn find_related_tests(
         return Ok(tests);
     }
 
-    let remaining = limit - tests.len();
-    // SQLite tests these terms in the order written, and the test-path rule costs about 16 times
-    // the name match on every row, so the name match comes first.
-    let name_sql = format!(
-        "SELECT {COLUMNS}
-     FROM symbols s
-     WHERE (s.name LIKE ?1 ESCAPE '\\' OR s.signature LIKE ?1 ESCAPE '\\')
-       AND {is_test}
-       AND {not_documentation}
-     ORDER BY (s.name LIKE ?1 ESCAPE '\\') DESC, {TEST_ORDER}
-     LIMIT ?2"
-    );
-
-    if let Ok(mut stmt) = conn.prepare(&name_sql)
-        && let Ok(rows) = stmt.query_map(
-            params![format!("%{}%", escape_like(name)), (remaining * 2) as i64],
-            map_symbol,
-        )
-    {
-        for row in rows.flatten() {
-            let row = enclosing_test(conn, row)?;
-            if seen_ids.insert(row.symbol_id.clone()) {
-                tests.push(row);
-                if tests.len() >= limit {
-                    return Ok(tests);
-                }
-            }
-        }
-    }
-
-    let remaining = limit - tests.len();
     let fts_exists: bool = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbols_fts'",
@@ -3275,6 +3259,88 @@ pub fn find_related_tests(
             |_| Ok(true),
         )
         .unwrap_or(false);
+    let and_q = name_prefix_query(&target_symbol.name);
+    let remaining = limit - tests.len();
+    // When the FTS and trigram tables are ready, union them with the indexed test-flag rows so
+    // name and signature matching avoids a full table scan of `symbols`. Flagged tests and test
+    // containers still check every `signature LIKE` substring; unflagged test-path rows match by
+    // name substring (`symbol_names_tri`) or tokenized signature/doc terms (`symbols_fts`).
+    let indexed_name_candidates =
+        crate::db::fts_index_is_ready(conn) && name.chars().count() >= 3 && !name.contains('\0');
+    let name_like = format!("%{}%", escape_like(name));
+    let name_rows: Vec<Symbol> = if indexed_name_candidates {
+        let tri_phrase = format!("\"{}\"", name.replace('"', "\"\""));
+        let fts_branch = if !and_q.is_empty() {
+            "UNION SELECT rowid FROM symbols_fts WHERE symbols_fts MATCH ?4"
+        } else {
+            ""
+        };
+        let name_sql = format!(
+            "WITH cand(rowid) AS (
+                 SELECT rowid FROM symbol_names_tri WHERE symbol_names_tri MATCH ?3
+                 {fts_branch}
+                 UNION SELECT rowid FROM symbols WHERE is_test = 1
+                 UNION SELECT rowid FROM symbols WHERE test_container = 1
+             )
+             SELECT {COLUMNS}
+             FROM cand
+             JOIN symbols s ON s.rowid = cand.rowid
+             WHERE (s.name LIKE ?1 ESCAPE '\\' OR s.signature LIKE ?1 ESCAPE '\\')
+               AND {is_test}
+               AND {not_documentation}
+             ORDER BY (s.name LIKE ?1 ESCAPE '\\') DESC, {TEST_ORDER}
+             LIMIT ?2"
+        );
+        if let Ok(mut stmt) = conn.prepare(&name_sql) {
+            if !and_q.is_empty() {
+                stmt.query_map(
+                    params![name_like, (remaining * 2) as i64, tri_phrase, and_q],
+                    map_symbol,
+                )
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+            } else {
+                stmt.query_map(
+                    params![name_like, (remaining * 2) as i64, tri_phrase],
+                    map_symbol,
+                )
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        // SQLite tests these terms in the order written, and the test-path rule costs about 16 times
+        // the name match on every row, so the name match comes first.
+        let name_sql = format!(
+            "SELECT {COLUMNS}
+         FROM symbols s
+         WHERE (s.name LIKE ?1 ESCAPE '\\' OR s.signature LIKE ?1 ESCAPE '\\')
+           AND {is_test}
+           AND {not_documentation}
+         ORDER BY (s.name LIKE ?1 ESCAPE '\\') DESC, {TEST_ORDER}
+         LIMIT ?2"
+        );
+        conn.prepare(&name_sql)
+            .and_then(|mut stmt| {
+                stmt.query_map(params![name_like, (remaining * 2) as i64], map_symbol)
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+    };
+
+    for row in name_rows {
+        let row = enclosing_test(conn, row)?;
+        if seen_ids.insert(row.symbol_id.clone()) {
+            tests.push(row);
+            if tests.len() >= limit {
+                return Ok(tests);
+            }
+        }
+    }
+
+    let remaining = limit - tests.len();
 
     if remaining > 0 && fts_exists {
         let fts_sql = format!(
@@ -3286,7 +3352,6 @@ pub fn find_related_tests(
          LIMIT ?2"
         );
 
-        let and_q = name_prefix_query(&target_symbol.name);
         if !and_q.is_empty()
             && let Ok(mut stmt) = conn.prepare(&fts_sql)
             && let Ok(rows) = stmt.query_map(params![and_q, (remaining * 2) as i64], map_symbol)
@@ -3442,7 +3507,11 @@ fn name_candidates(
                   (s.kind IN ('function', 'struct', 'class', 'trait', 'method', 'enum', 'interface', 'type')) DESC,
                   (s.name = :name) DESC,
                   (:path IS NOT NULL AND (s.path = :path COLLATE NOCASE OR s.path = :path_bs COLLATE NOCASE)) DESC,
-                  s.is_test ASC
+                  s.is_test ASC,
+                  s.path ASC,
+                  s.start_line ASC,
+                  s.start_column ASC,
+                  s.symbol_id ASC
          LIMIT :limit";
 
     let row_cap: i64 = if ancestor_segments.len() > 1 {
@@ -3737,11 +3806,40 @@ fn near_names_by_trigram(
     }
     let lower = name.to_lowercase();
     let chars: Vec<char> = lower.chars().collect();
-    let chunks: Vec<String> = chars
-        .windows(3)
-        .map(|window| window.iter().collect::<String>())
-        .filter(|chunk| chunk.chars().all(|c| c.is_alphanumeric() || c == '_'))
-        .collect();
+    let budget = (chars.len() / 4).max(2);
+    // By the pigeonhole principle, any string within edit distance `budget` of `lower` must
+    // preserve at least one of `budget + 1` disjoint contiguous pieces intact and have length
+    // within `budget` characters of `lower`. Filtering on `length(s.name)` (with 2 chars of slack
+    // for case-folding length changes) and ordering by distance to `target_len` keeps short
+    // competing names from crowding real matches out of the SQL limit.
+    let disjoint_pieces: Option<Vec<String>> = {
+        let count = budget + 1;
+        if chars.len() >= count * 3 {
+            let pieces: Vec<String> = (0..count)
+                .map(|i| {
+                    let start = (i * chars.len()) / count;
+                    let end = ((i + 1) * chars.len()) / count;
+                    chars[start..end].iter().collect::<String>()
+                })
+                .collect();
+            if pieces.iter().all(|p| {
+                p.chars().count() >= 3 && p.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }) {
+                Some(pieces)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let chunks: Vec<String> = disjoint_pieces.unwrap_or_else(|| {
+        chars
+            .windows(3)
+            .map(|window| window.iter().collect::<String>())
+            .filter(|chunk| chunk.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            .collect()
+    });
     if chunks.is_empty() {
         return Ok(Vec::new());
     }
@@ -3760,18 +3858,25 @@ fn near_names_by_trigram(
     let escaped_path = normalized_path.as_deref().map(escape_like);
     let kind_val: Option<&str> = None;
     let columns = candidate_columns(conn);
-    let filters = candidate_filters(false, false);
+    let filters = candidate_filters_with(false, false, crate::db::fts_index_is_ready(conn));
+    let target_len = chars.len() as i64;
+    let min_len = chars.len().saturating_sub(budget + 2) as i64;
+    let max_len = (chars.len() + budget + 2) as i64;
     let sql = format!(
         "SELECT {columns} FROM symbol_names_tri
          CROSS JOIN symbols s ON s.rowid = symbol_names_tri.rowid
-         WHERE symbol_names_tri MATCH :match {filters}
-         ORDER BY bm25(symbol_names_tri) ASC, length(s.name) ASC, s.path ASC LIMIT 20"
+         WHERE symbol_names_tri MATCH :match
+           AND length(s.name) BETWEEN :min_len AND :max_len {filters}
+         ORDER BY bm25(symbol_names_tri) ASC, abs(length(s.name) - :target_len) ASC, length(s.name) ASC, s.path ASC LIMIT 100"
     );
     let rows = conn
         .prepare(&sql)?
         .query_map(
             rusqlite::named_params! {
                 ":match": match_clause,
+                ":min_len": min_len,
+                ":max_len": max_len,
+                ":target_len": target_len,
                 ":kind": kind_val,
                 ":path": normalized_path.as_deref(),
                 ":path_like": escaped_path.as_deref(),
@@ -3780,7 +3885,6 @@ fn near_names_by_trigram(
         )?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let budget = (chars.len() / 4).max(2);
     let mut scored: Vec<(usize, Symbol)> = rows
         .into_iter()
         .map(|symbol| (edit_distance(&lower, &symbol.name.to_lowercase()), symbol))
@@ -4232,6 +4336,7 @@ fn callee_page_cte(
                 "s_to",
                 "s_to_parent",
                 &bound_receiver_chain_owner_sql("?3"),
+                None,
             )
         } else {
             pending_target_predicate_without_typed_receiver_chain(conn, "s_to", "s_to_parent")
@@ -4773,7 +4878,7 @@ pub(crate) fn module_import_binding_sql(target: &str, binding_name: &str) -> Str
 /// SQL that holds when the receiver `p.target_receiver` is a parameter or variable of the caller
 /// that a call builds as the class owning `target`, directly or through a builder's return type
 /// or a fixture, and no nearer class in the chain defines the name. `None` without metadata.
-pub(crate) fn built_receiver_sql(conn: &Connection, target: &str) -> Option<String> {
+pub(crate) fn built_receiver_sql(conn: &Connection, target: &str, parent: &str) -> Option<String> {
     if !has_column(conn, "symbols", "metadata_json") {
         return None;
     }
@@ -4782,9 +4887,25 @@ pub(crate) fn built_receiver_sql(conn: &Connection, target: &str) -> Option<Stri
     let builder_scope = receiver_definition_scope("builder", "builder_call.path");
     let returned_class_scope = receiver_definition_scope("returned_class", "builder.path");
     let built_scope = receiver_definition_scope("built_class", "built_name.path");
-    // CASE prevents scope checks for builders that cannot return an indexed class.
+    // `built` starts at a `class` and walks `extends`/`implements`, so `{target}.parent_symbol_id`
+    // can only be reached when `{parent}` is a class or has an incoming `extends`/`implements` edge.
+    // CASE prevents expensive builder-call scans when `{parent}` cannot be reached or no local binds
+    // `p.target_receiver`.
     Some(format!(
-        "CASE WHEN EXISTS (
+        "CASE WHEN (
+                        {parent}.kind = 'class'
+                        OR EXISTS (
+                            SELECT 1 FROM relationships sub_r
+                            WHERE sub_r.to_symbol_id = {target}.parent_symbol_id
+                              AND +sub_r.kind IN ('extends', 'implements')
+                        )
+                        OR ({parent}.kind IN ('interface', 'struct', 'trait', 'protocol')
+                            AND EXISTS (
+                                SELECT 1 FROM pending_relationships sub_pe
+                                WHERE sub_pe.target_terminal_name = {parent}.name
+                                  AND +sub_pe.kind IN ('extends', 'implements')
+                            ))
+                    ) AND EXISTS (
                         SELECT 1 FROM symbols taken
                         WHERE taken.parent_symbol_id = p.from_symbol_id
                           AND taken.name = p.target_receiver
@@ -4842,20 +4963,38 @@ pub(crate) fn built_receiver_sql(conn: &Connection, target: &str) -> Option<Stri
 
 /// SQL that holds when a variable or parameter named `p.target_receiver` in the caller's file has
 /// a type fact naming the parent of `target`, and no other variable of the caller shadows it.
-pub(crate) fn receiver_type_sql(conn: &Connection, parent: &str) -> String {
+/// Optionally probes a pre-materialized `typed_receivers_cte` of
+/// `(path, name, symbol_id, resolved_type)` rows so a multi-row judge computes those rows once
+/// instead of scanning `type_facts` for every call site.
+pub(crate) fn receiver_type_sql_from(
+    conn: &Connection,
+    parent: &str,
+    typed_receivers_cte: Option<&str>,
+) -> String {
     // Type facts retain only the terminal type name; constrain them to the imported definition.
     let receiver_type_scope = if has_column(conn, "symbols", "metadata_json") {
         receiver_definition_scope(parent, "p.path")
     } else {
         "1 = 1".to_string()
     };
-    format!(
-        "EXISTS (
-                        SELECT 1 FROM symbols receiver
+    let receiver_match = match typed_receivers_cte {
+        Some(cte) => format!(
+            "SELECT 1 FROM {cte} receiver
+                        WHERE receiver.name = p.target_receiver
+                          AND receiver.path = p.path
+                          AND receiver.resolved_type = {parent}.name"
+        ),
+        None => format!(
+            "SELECT 1 FROM symbols receiver
                         JOIN type_facts receiver_type ON receiver_type.symbol_id = receiver.symbol_id
                         WHERE receiver.name = p.target_receiver
                           AND receiver.path = p.path
-                          AND receiver_type.resolved_type = {parent}.name
+                          AND receiver_type.resolved_type = {parent}.name"
+        ),
+    };
+    format!(
+        "EXISTS (
+                        {receiver_match}
                           AND NOT EXISTS (
                               SELECT 1 FROM symbols shadow
                               WHERE shadow.name = receiver.name
@@ -5024,12 +5163,21 @@ pub(crate) fn pending_target_predicate(conn: &Connection, target: &str, parent: 
     pending_target_predicate_with_receiver_chain_status(conn, target, parent, None)
 }
 
+fn pending_target_predicate_without_typed_receiver_chain_for(
+    conn: &Connection,
+    target: &str,
+    parent: &str,
+    typed_receivers_cte: Option<&str>,
+) -> String {
+    pending_target_predicate_builder(conn, target, parent, None, None, false, typed_receivers_cte)
+}
+
 fn pending_target_predicate_without_typed_receiver_chain(
     conn: &Connection,
     target: &str,
     parent: &str,
 ) -> String {
-    pending_target_predicate_builder(conn, target, parent, None, None, false)
+    pending_target_predicate_without_typed_receiver_chain_for(conn, target, parent, None)
 }
 
 /// [`pending_target_predicate`] with the receiver-chain owner of the pending row `p` read from
@@ -5041,8 +5189,17 @@ fn pending_target_predicate_with_receiver_chain_owner(
     target: &str,
     parent: &str,
     receiver_chain_owner: &str,
+    typed_receivers_cte: Option<&str>,
 ) -> String {
-    pending_target_predicate_builder(conn, target, parent, None, Some(receiver_chain_owner), true)
+    pending_target_predicate_builder(
+        conn,
+        target,
+        parent,
+        None,
+        Some(receiver_chain_owner),
+        true,
+        typed_receivers_cte,
+    )
 }
 
 pub(crate) fn pending_target_predicate_with_receiver_chain_status(
@@ -5051,7 +5208,33 @@ pub(crate) fn pending_target_predicate_with_receiver_chain_status(
     parent: &str,
     receiver_chain_status: Option<&str>,
 ) -> String {
-    pending_target_predicate_builder(conn, target, parent, receiver_chain_status, None, true)
+    pending_target_predicate_builder(
+        conn,
+        target,
+        parent,
+        receiver_chain_status,
+        None,
+        true,
+        None,
+    )
+}
+
+pub(crate) fn pending_target_predicate_for_judge(
+    conn: &Connection,
+    target: &str,
+    parent: &str,
+    receiver_chain_status: Option<&str>,
+    typed_receivers_cte: Option<&str>,
+) -> String {
+    pending_target_predicate_builder(
+        conn,
+        target,
+        parent,
+        receiver_chain_status,
+        None,
+        true,
+        typed_receivers_cte,
+    )
 }
 
 fn pending_target_predicate_builder(
@@ -5061,6 +5244,7 @@ fn pending_target_predicate_builder(
     receiver_chain_status: Option<&str>,
     receiver_chain_owner: Option<&str>,
     include_typed_receiver_chain: bool,
+    typed_receivers_cte: Option<&str>,
 ) -> String {
     let ns = "json_each(CASE WHEN json_valid(p.target_namespace_json) THEN p.target_namespace_json ELSE '[]' END)";
     let target_path = format!("('/' || replace({target}.path, '\\', '/'))");
@@ -5143,7 +5327,7 @@ fn pending_target_predicate_builder(
         "0".to_string()
     };
     let receiver_type = if has_type_fact_support(conn) {
-        receiver_type_sql(conn, parent)
+        receiver_type_sql_from(conn, parent, typed_receivers_cte)
     } else {
         "0".to_string()
     };
@@ -5154,7 +5338,7 @@ fn pending_target_predicate_builder(
     } else {
         receiver_type
     };
-    let fixture_receiver = match built_receiver_sql(conn, target) {
+    let fixture_receiver = match built_receiver_sql(conn, target, parent) {
         Some(built) => format!("OR {built}"),
         None => String::new(),
     };
@@ -5686,7 +5870,47 @@ pub(crate) fn direct_identifier_rows(
                        FROM identifiers WHERE identifier_id = ?2) p
                  LEFT JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id"
             );
-    let mut receiver_stmt = conn.prepare(&receiver_sql)?;
+    let mut receiver_stmt: Option<rusqlite::Statement<'_>> = None;
+    let has_symbol_id = symbol_id.is_some();
+    let language_clause = if has_symbol_id {
+        format!("AND {language_match}")
+    } else {
+        String::new()
+    };
+    let covered_rel_clause = if has_symbol_id {
+        "AND NOT EXISTS (
+                       SELECT 1 FROM relationships covered
+                       WHERE covered.to_symbol_id = ?2
+                         AND selected_target.name = i.name
+                         AND covered.path = i.path
+                         AND covered.start_line = i.start_line
+                   )"
+    } else {
+        "AND NOT EXISTS (
+                       SELECT 1 FROM relationships covered
+                       JOIN symbols covered_to ON covered.to_symbol_id = covered_to.symbol_id
+                       WHERE covered_to.name = i.name
+                         AND covered.path = i.path
+                         AND covered.start_line = i.start_line
+                   )"
+    };
+    let receiver_owner_clause = if has_symbol_id {
+        "AND NOT (
+                       json_valid(i.metadata_json)
+                       AND json_extract(i.metadata_json, '$.receiver') IS NOT NULL
+                       AND EXISTS (
+                           SELECT 1 FROM symbols owner
+                           JOIN symbols member ON member.parent_symbol_id = owner.symbol_id
+                           WHERE owner.name = json_extract(i.metadata_json, '$.receiver')
+                             AND member.name = i.name
+                             AND owner.name IS NOT (SELECT parent.name FROM symbols target
+                                                    JOIN symbols parent ON parent.symbol_id = target.parent_symbol_id
+                                                    WHERE target.symbol_id = ?2)
+                       )
+                   )"
+    } else {
+        ""
+    };
     let ident_sql = format!(
                 "WITH raw AS MATERIALIZED (
                      SELECT identifier_id, name, kind, path, start_line, start_column,
@@ -5710,37 +5934,23 @@ pub(crate) fn direct_identifier_rows(
                              ELSE i.kind END,
                         i.path,
                         i.start_line,
-                        i.start_column
+                        i.start_column,
+                        i.kind
                  FROM raw i
                  LEFT JOIN symbols s_from ON i.containing_symbol_id = s_from.symbol_id
                  LEFT JOIN symbols selected_target ON selected_target.symbol_id = ?2
                  WHERE i.name = ?1 AND i.kind IN ('type_usage', 'member_access')
                    AND COALESCE(s_from.kind, '') != 'import'
-                   AND (?2 IS NULL OR {language_match})
+                   {language_clause}
                    AND NOT ({type_usage_shadow})
-                   AND NOT EXISTS (
-                       SELECT 1 FROM relationships covered
-                       JOIN symbols covered_to ON covered.to_symbol_id = covered_to.symbol_id
-                       WHERE covered_to.name = i.name
-                         AND covered.path = i.path
-                         AND covered.start_line = i.start_line
-                         AND (?2 IS NULL OR covered.to_symbol_id = ?2)
-                   )
+                   {covered_rel_clause}
                    AND NOT EXISTS (
                        SELECT 1 FROM pending_relationships covered
                        WHERE covered.target_terminal_name = i.name
                          AND covered.path = i.path
                          AND covered.start_line = i.start_line
                    )
-                   AND (?2 IS NULL OR NOT EXISTS (
-                       SELECT 1 FROM symbols owner
-                       JOIN symbols member ON member.parent_symbol_id = owner.symbol_id
-                       WHERE owner.name = CASE WHEN json_valid(i.metadata_json) THEN json_extract(i.metadata_json, '$.receiver') END
-                         AND member.name = i.name
-                         AND owner.name IS NOT (SELECT parent.name FROM symbols target
-                                                JOIN symbols parent ON parent.symbol_id = target.parent_symbol_id
-                                                WHERE target.symbol_id = ?2)
-                   ))
+                   {receiver_owner_clause}
                    AND NOT (i.kind = 'member_access' AND EXISTS (
                        SELECT 1 FROM symbols target
                        LEFT JOIN symbols scope ON scope.symbol_id = target.parent_symbol_id
@@ -5789,8 +5999,16 @@ pub(crate) fn direct_identifier_rows(
             target: None,
             enclosing_symbol_name: None,
         };
-        let receiver_match: i64 =
-            receiver_stmt.query_row(params![symbol_id, identifier_id], |row| row.get(0))?;
+        let raw_kind: String = row.get(8)?;
+        let receiver_match: i64 = if raw_kind == "member_access" {
+            let stmt = match receiver_stmt.as_mut() {
+                Some(stmt) => stmt,
+                None => receiver_stmt.insert(conn.prepare(&receiver_sql)?),
+            };
+            stmt.query_row(params![symbol_id, identifier_id], |row| row.get(0))?
+        } else {
+            1
+        };
         if receiver_match < 0 {
             continue;
         }
@@ -6579,6 +6797,7 @@ pub fn find_callee_signatures(
                 "s_to",
                 "s_parent",
                 &bound_receiver_chain_owner_sql("?4"),
+                None,
             )
         } else {
             pending_target_predicate_without_typed_receiver_chain(conn, "s_to", "s_parent")
@@ -9110,7 +9329,7 @@ pub(crate) fn visit_file_report_targets<E: From<QueryError>>(
     mut visit: impl FnMut(Symbol) -> Result<(), E>,
 ) -> Result<usize, E> {
     let mut params = Vec::new();
-    let condition = seed_path_condition(seed_paths, &mut params);
+    let condition = seed_path_condition_for_conn(conn, seed_paths, &mut params);
     let lifecycle = if has_column(conn, "symbols", "test_lifecycle") {
         "COALESCE(s.test_lifecycle, 0) = 0"
     } else {
@@ -9123,7 +9342,7 @@ pub(crate) fn visit_file_report_targets<E: From<QueryError>>(
                AND (s.kind IN ('function', 'method', 'constructor')
                     OR s.kind IN {OWNER_KINDS}
                     OR (s.kind IN ('variable', 'constant') AND s.parent_symbol_id IS NULL))
-               AND s.is_test = 0 AND s.test_container = 0 AND {lifecycle}
+               AND +s.is_test = 0 AND +s.test_container = 0 AND {lifecycle}
                AND {not_documentation}
                AND NOT {test_path}
              ORDER BY s.path, s.start_line",
@@ -9182,6 +9401,29 @@ fn seed_path_condition(seed_paths: &[&str], params: &mut Vec<rusqlite::types::Va
         ));
     }
     format!("({})", path_conds.join(" OR "))
+}
+
+/// Like [`seed_path_condition`], but when the `files` table holds matching rows, resolves the
+/// exact stored `path` values through `files` so SQLite probes `idx_symbols_path` instead of
+/// scanning every row of `symbols`.
+fn seed_path_condition_for_conn(
+    conn: &Connection,
+    seed_paths: &[&str],
+    params: &mut Vec<rusqlite::types::Value>,
+) -> String {
+    if has_table(conn, "files") {
+        let mut probe_params = Vec::new();
+        let probe_cond = seed_path_condition(seed_paths, &mut probe_params);
+        let has_files = conn
+            .prepare(&format!("SELECT 1 FROM files WHERE {probe_cond} LIMIT 1"))
+            .and_then(|mut stmt| stmt.exists(rusqlite::params_from_iter(&probe_params)))
+            .unwrap_or(false);
+        if has_files {
+            let cond = seed_path_condition(seed_paths, params);
+            return format!("path IN (SELECT path FROM files WHERE {cond})");
+        }
+    }
+    seed_path_condition(seed_paths, params)
 }
 
 /// Compute blast radius from the callers of a target that only its callers report found, one
@@ -9408,7 +9650,11 @@ fn blast_radius_walk_with_options(
     }
 
     if !seed_paths.is_empty() {
-        where_clauses.push(seed_path_condition(seed_paths, &mut params_vec));
+        where_clauses.push(seed_path_condition_for_conn(
+            conn,
+            seed_paths,
+            &mut params_vec,
+        ));
     }
 
     let seed_condition = where_clauses.join(" OR ");
@@ -9577,6 +9823,8 @@ impl CallerWalk {
         seeds: &WalkSeeds,
         include_low_signal: bool,
     ) -> Result<Self, QueryError> {
+        let has_type_facts = has_pending && has_type_fact_support(conn);
+        let typed_receivers_cte = has_type_facts.then_some("typed_receivers");
         let build_level_sql = |include_typed_receiver_chain| {
             let branches = walk_caller_branches(
                 conn,
@@ -9585,10 +9833,36 @@ impl CallerWalk {
                 "?1",
                 include_low_signal,
                 include_typed_receiver_chain,
+                typed_receivers_cte,
             );
+            let typed_receivers_def = if has_type_facts {
+                ",
+                walk_parents(name) AS (
+                    SELECT DISTINCT stp.name
+                    FROM impact_walk iw
+                    JOIN symbols st ON st.symbol_id = iw.symbol_id
+                    JOIN symbols stp ON stp.symbol_id = st.parent_symbol_id
+                    WHERE stp.name IS NOT NULL
+                    UNION
+                    SELECT DISTINCT stp.name
+                    FROM impact_walk iw
+                    JOIN symbols ctor ON ctor.symbol_id = iw.symbol_id
+                    JOIN symbols st ON st.symbol_id = ctor.parent_symbol_id
+                    JOIN symbols stp ON stp.symbol_id = st.parent_symbol_id
+                    WHERE ctor.kind = 'constructor' AND stp.name IS NOT NULL
+                ),
+                typed_receivers AS MATERIALIZED (
+                    SELECT DISTINCT receiver_type.resolved_type, receiver.path, receiver.name, receiver.symbol_id
+                    FROM walk_parents wp
+                    JOIN type_facts receiver_type ON receiver_type.resolved_type = wp.name
+                    JOIN symbols receiver ON receiver.symbol_id = receiver_type.symbol_id
+                )"
+            } else {
+                ""
+            };
             (!branches.is_empty()).then(|| {
                 format!(
-                    "WITH impact_walk(symbol_id, depth, via) AS ({WALK_ROWS_SQL})
+                    "WITH impact_walk(symbol_id, depth, via) AS ({WALK_ROWS_SQL}){typed_receivers_def}
                      {}",
                     branches.join("\n UNION \n")
                 )
@@ -10446,6 +10720,7 @@ fn walk_caller_branches(
     depth_bound: &str,
     include_low_signal: bool,
     include_typed_receiver_chain: bool,
+    typed_receivers_cte: Option<&str>,
 ) -> Vec<String> {
     let mut recursive_branches = Vec::new();
     let from_signal_filter = if include_low_signal {
@@ -10490,12 +10765,14 @@ fn walk_caller_branches(
                     "s_target",
                     "s_target_parent",
                     &bound_receiver_chain_owner_sql("?3"),
+                    typed_receivers_cte,
                 )
             } else {
-                pending_target_predicate_without_typed_receiver_chain(
+                pending_target_predicate_without_typed_receiver_chain_for(
                     conn,
                     "s_target",
                     "s_target_parent",
+                    typed_receivers_cte,
                 )
             };
             format!("AND {pred}", pred = predicate)
@@ -10621,12 +10898,14 @@ fn walk_caller_branches(
                 "s_target",
                 "s_target_parent",
                 &bound_receiver_chain_owner_sql("?3"),
+                typed_receivers_cte,
             )
         } else {
-            pending_target_predicate_without_typed_receiver_chain(
+            pending_target_predicate_without_typed_receiver_chain_for(
                 conn,
                 "s_target",
                 "s_target_parent",
+                typed_receivers_cte,
             )
         };
         recursive_branches.push(format!(
@@ -11466,7 +11745,7 @@ mod tests {
         let inline = pending_target_predicate(&conn, "s_target", "s_parent");
         let bound = bound_receiver_chain_owner_sql("?3");
         let walk = pending_target_predicate_with_receiver_chain_owner(
-            &conn, "s_target", "s_parent", &bound,
+            &conn, "s_target", "s_parent", &bound, None,
         );
 
         assert!(inline.contains(&owner));
@@ -14928,6 +15207,231 @@ mod tests {
         assert_eq!(
             unspelled_return_type("function", Some("fn f()"), None),
             None
+        );
+    }
+
+    #[test]
+    fn name_candidates_order_is_deterministic_under_reverse_insertion() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT NOT NULL, file_id TEXT NOT NULL, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, doc_comment TEXT, visibility TEXT,
+                parent_symbol_id TEXT, start_line INTEGER, start_column INTEGER,
+                end_line INTEGER, end_column INTEGER, start_byte INTEGER, end_byte INTEGER,
+                body_start_line INTEGER, body_start_column INTEGER, body_end_line INTEGER,
+                body_end_column INTEGER, body_start_byte INTEGER, body_end_byte INTEGER,
+                body_hash TEXT, semantic_group TEXT, is_test INTEGER, test_container INTEGER
+            );
+            INSERT INTO symbols VALUES ('sb', 'fb', 'src/b.rs', 'rust', 'Server', 'struct', 'pub struct Server', NULL, 'public', NULL, 1, 0, 3, 1, 0, 30, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('pb', 'fb', 'src/b.rs', 'rust', 'port', 'field', 'pub port: u16', NULL, 'public', 'sb', 2, 4, 2, 17, 20, 33, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('sa', 'fa', 'src/a.rs', 'rust', 'Server', 'struct', 'pub struct Server', NULL, 'public', NULL, 1, 0, 3, 1, 0, 30, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('pa', 'fa', 'src/a.rs', 'rust', 'port', 'field', 'pub port: u16', NULL, 'public', 'sa', 2, 4, 2, 17, 20, 33, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);",
+        )
+        .unwrap();
+
+        let found = qualified_name_candidates(&conn, "Server.port", None).unwrap();
+        let paths: Vec<&str> = found.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, ["src/a.rs", "src/b.rs"]);
+    }
+
+    #[test]
+    fn near_names_by_trigram_finds_long_name_typos_within_budget() {
+        let dir = crate::safe_tempdir();
+        let conn = crate::db::open_read_write(&dir.path().join("tri.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, doc_comment TEXT, visibility TEXT,
+                parent_symbol_id TEXT, start_line INTEGER, start_column INTEGER,
+                end_line INTEGER, end_column INTEGER, start_byte INTEGER, end_byte INTEGER,
+                body_start_line INTEGER, body_start_column INTEGER, body_end_line INTEGER,
+                body_end_column INTEGER, body_start_byte INTEGER, body_end_byte INTEGER,
+                body_hash TEXT, semantic_group TEXT, is_test INTEGER, test_container INTEGER
+            );
+            INSERT INTO symbols VALUES ('s1', 'f1', 'src/writer.rs', 'rust', 'write_scan_stream', 'method', 'pub fn write_scan_stream()', NULL, 'public', NULL, 1, 0, 5, 1, 0, 50, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('s2', 'f1', 'src/redact.rs', 'rust', '_trace_redaction', 'function', 'fn _trace_redaction()', NULL, 'public', NULL, 1, 0, 5, 1, 0, 50, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);",
+        )
+        .unwrap();
+        // Add 40 competing short names that share pieces with `_trace_redaction` so a naive
+        // `LIMIT 20` ordered by bm25 + length(name) would crowd out the real match.
+        for i in 0..40 {
+            conn.execute(
+                "INSERT INTO symbols VALUES (?1, 'f2', 'src/noise.rs', 'rust', ?2, 'function', 'fn noise()', NULL, 'public', NULL, ?3, 0, ?3, 10, 0, 10, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0)",
+                params![format!("n{i}"), format!("act_{i:02}"), i + 1],
+            )
+            .unwrap();
+        }
+        crate::db::ensure_fts_index(&conn).unwrap();
+
+        for (typo, expected) in [
+            ("write_scan_strem", "write_scan_stream"),
+            ("writ_scan_stream", "write_scan_stream"),
+            ("write_scann_stream", "write_scan_stream"),
+            ("wryte_scan_strem", "write_scan_stream"),
+            ("_trnace_reactin", "_trace_redaction"),
+        ] {
+            let hits = near_names_by_trigram(&conn, typo, None).unwrap();
+            assert!(
+                hits.iter().any(|s| s.name == expected),
+                "expected {expected} for typo '{typo}', got {:?}",
+                hits.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn load_outline_symbols_dedups_null_parent_overloads_and_keeps_same_line_overloads() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files (file_id TEXT PRIMARY KEY, path TEXT NOT NULL, language TEXT);
+             CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, doc_comment TEXT, visibility TEXT,
+                parent_symbol_id TEXT, start_line INTEGER, start_column INTEGER,
+                end_line INTEGER, end_column INTEGER, start_byte INTEGER, end_byte INTEGER,
+                body_start_line INTEGER, body_start_column INTEGER, body_end_line INTEGER,
+                body_end_column INTEGER, body_start_byte INTEGER, body_end_byte INTEGER,
+                body_hash TEXT, semantic_group TEXT, is_test INTEGER, test_container INTEGER
+            );
+            INSERT INTO files VALUES ('f1', 'src/overloads.cpp', 'cpp');
+            INSERT INTO symbols VALUES ('o1', 'f1', 'src/overloads.cpp', 'cpp', 'parse', 'function', 'int parse(int)', NULL, 'public', NULL, 10, 0, 10, 14, 0, 14, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('o2', 'f1', 'src/overloads.cpp', 'cpp', 'parse', 'function', 'int parse(double)', NULL, 'public', NULL, 20, 0, 20, 17, 20, 37, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('s1', 'f1', 'src/overloads.cpp', 'cpp', 'same_line', 'function', 'void same_line(int)', NULL, 'public', NULL, 30, 0, 30, 19, 40, 59, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);
+            INSERT INTO symbols VALUES ('s2', 'f1', 'src/overloads.cpp', 'cpp', 'same_line', 'function', 'void same_line(char)', NULL, 'public', NULL, 30, 21, 30, 41, 61, 81, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0);",
+        )
+        .unwrap();
+
+        let outline = load_scoped_outline_symbols(&conn, None, 10, 10).unwrap();
+        let ids: Vec<&str> = outline["src/overloads.cpp"]
+            .iter()
+            .map(|s| s.symbol_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["o1", "s1", "s2"]);
+    }
+
+    #[test]
+    fn built_receiver_sql_matches_interface_owner_through_pending_extends() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, visibility TEXT, parent_symbol_id TEXT,
+                start_line INTEGER, end_line INTEGER, metadata_json TEXT
+            );
+            CREATE TABLE identifiers (
+                identifier_id TEXT PRIMARY KEY, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, containing_symbol_id TEXT, start_line INTEGER,
+                start_column INTEGER, metadata_json TEXT
+            );
+            CREATE TABLE relationships (
+                relationship_id TEXT PRIMARY KEY, from_symbol_id TEXT, to_symbol_id TEXT,
+                kind TEXT, path TEXT, start_line INTEGER
+            );
+            CREATE TABLE pending_relationships (
+                pending_relationship_id TEXT PRIMARY KEY, from_symbol_id TEXT,
+                target_terminal_name TEXT, kind TEXT, path TEXT, start_line INTEGER,
+                target_receiver TEXT, target_namespace_json TEXT
+            );
+            INSERT INTO symbols VALUES ('iface', 'f1', 'src/iface.ts', 'typescript', 'Runner', 'interface', 'interface Runner', 'public', NULL, 1, 5, NULL);
+            INSERT INTO symbols VALUES ('target', 'f1', 'src/iface.ts', 'typescript', 'run', 'method', 'run(): void', 'public', 'iface', 2, 2, NULL);
+            INSERT INTO symbols VALUES ('cls', 'f1', 'src/iface.ts', 'typescript', 'Worker', 'class', 'class Worker implements Runner', 'public', NULL, 10, 20, NULL);
+            INSERT INTO pending_relationships VALUES ('pe1', 'cls', 'Runner', 'implements', 'src/iface.ts', 10, NULL, NULL);
+            INSERT INTO symbols VALUES ('caller', 'f1', 'src/iface.ts', 'typescript', 'main', 'function', 'function main()', 'public', NULL, 30, 40, NULL);
+            INSERT INTO symbols VALUES ('var_w', 'f1', 'src/iface.ts', 'typescript', 'w', 'variable', 'const w = new Worker()', 'private', 'caller', 31, 31, NULL);
+            INSERT INTO relationships VALUES ('r_ctor', 'caller', 'cls', 'calls', 'src/iface.ts', 31);
+            INSERT INTO pending_relationships VALUES ('p_call', 'caller', 'run', 'calls', 'src/iface.ts', 32, 'w', NULL);",
+        )
+        .unwrap();
+
+        let built_sql = built_receiver_sql(&conn, "s_target", "s_target_parent").unwrap();
+        let matched: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT {built_sql}
+                     FROM pending_relationships p
+                     JOIN symbols s_target ON s_target.symbol_id = 'target'
+                     LEFT JOIN symbols s_target_parent ON s_target_parent.symbol_id = s_target.parent_symbol_id
+                     WHERE p.pending_relationship_id = 'p_call'"
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(matched, 1);
+    }
+
+    #[test]
+    fn direct_identifier_rows_does_not_scale_with_unrelated_same_named_symbols_on_type_usage() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT NOT NULL, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, visibility TEXT, parent_symbol_id TEXT,
+                start_line INTEGER, metadata_json TEXT
+            );
+            CREATE UNIQUE INDEX idx_symbols_pk ON symbols(symbol_id);
+            CREATE INDEX idx_symbols_name_kind ON symbols(name, kind);
+            CREATE INDEX idx_symbols_parent ON symbols(parent_symbol_id);
+            CREATE TABLE identifiers (
+                identifier_id TEXT NOT NULL, file_id TEXT, path TEXT, language TEXT,
+                name TEXT, kind TEXT, containing_symbol_id TEXT, start_line INTEGER,
+                start_column INTEGER, metadata_json TEXT
+            );
+            CREATE INDEX idx_identifiers_name_kind ON identifiers(name, kind);
+            CREATE TABLE relationships (
+                relationship_id TEXT NOT NULL, from_symbol_id TEXT, to_symbol_id TEXT,
+                kind TEXT, path TEXT, start_line INTEGER
+            );
+            CREATE INDEX idx_relationships_to ON relationships(to_symbol_id);
+            CREATE TABLE pending_relationships (
+                pending_relationship_id TEXT NOT NULL, from_symbol_id TEXT,
+                target_terminal_name TEXT, kind TEXT, path TEXT, start_line INTEGER,
+                target_receiver TEXT, target_namespace_json TEXT
+            );
+            CREATE INDEX idx_pending_name_site
+                ON pending_relationships(target_terminal_name, path, start_line);
+            INSERT INTO symbols VALUES ('target', 'f0', 'src/types.rs', 'rust', 'Symbol', 'struct', 'pub struct Symbol', 'public', NULL, 1, NULL);
+            INSERT INTO symbols VALUES ('caller', 'f1', 'src/use.rs', 'rust', 'use_it', 'function', 'fn use_it()', 'public', NULL, 1, NULL);",
+        )
+        .unwrap();
+        for i in 0..32 {
+            conn.execute(
+                "INSERT INTO identifiers VALUES (?1, 'f1', 'src/use.rs', 'rust', 'Symbol', 'type_usage', 'caller', ?2, 0, NULL)",
+                params![format!("i{i}"), i + 2],
+            )
+            .unwrap();
+        }
+
+        let measure = |conn: &Connection| {
+            let steps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = std::sync::Arc::clone(&steps);
+            conn.progress_handler(
+                1,
+                Some(move || {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+            let rows = direct_identifier_rows(conn, "Symbol", Some("target"), 100).unwrap();
+            conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+            assert_eq!(rows.len(), 32);
+            steps.load(std::sync::atomic::Ordering::Relaxed)
+        };
+
+        let baseline = measure(&conn);
+        for i in 0..512 {
+            conn.execute(
+                "INSERT INTO symbols VALUES (?1, 'f2', 'src/imports.rs', 'rust', 'Symbol', 'import', 'use crate::Symbol;', NULL, NULL, ?2, NULL)",
+                params![format!("imp{i}"), i + 1],
+            )
+            .unwrap();
+        }
+        let with_imports = measure(&conn);
+        assert!(
+            with_imports <= baseline * 2,
+            "direct_identifier_rows work scaled with unrelated Symbol imports: {baseline} -> {with_imports} VM steps"
         );
     }
 }

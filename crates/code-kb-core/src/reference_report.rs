@@ -17,7 +17,7 @@ use crate::queries::{
     enclosing_scope_sql, get_symbol_by_name, grouped_member_access_rows, has_column,
     implicit_receiver_language_list, import_sites, import_sites_of_absent, inherited_writes_among,
     is_js_family, module_import_binding_sql, owner_binding_in_scope_sql, path_proximity,
-    populate_lambda_enclosing_names, receiver_type_sql, symbol_not_found_parts,
+    populate_lambda_enclosing_names, receiver_type_sql_from, symbol_not_found_parts,
 };
 use crate::text_scan::scan_word;
 
@@ -177,6 +177,42 @@ pub fn reference_report_for_impact(
     reference_report_for_impact_within(conn, root, target, ACCOUNTING_TIME_LIMIT)
 }
 
+/// Reusable per-request reporter that keeps prepared SQLite statements (especially the large
+/// judge query) and read-snapshot caches alive across multiple target symbols in one file or diff
+/// impact pass, then drops them when the request ends.
+pub(crate) struct ImpactReporter<'a> {
+    accounting: Accounting<'a>,
+}
+
+const IMPACT_REPORT_MODE: ReportMode = ReportMode {
+    text_scan: false,
+    arity_exclusion: true,
+    absent_target: false,
+    access_split: false,
+};
+
+impl<'a> ImpactReporter<'a> {
+    pub(crate) fn new(conn: &'a Connection, root: &'a Path) -> Self {
+        Self {
+            accounting: Accounting::new(conn, root, ACCOUNTING_TIME_LIMIT),
+        }
+    }
+
+    pub(crate) fn report_within(
+        &mut self,
+        target: &Symbol,
+        time_limit: Duration,
+    ) -> Result<ReferenceReport, QueryError> {
+        report_with_accounting(
+            &mut self.accounting,
+            target,
+            time_limit.min(ACCOUNTING_TIME_LIMIT),
+            IMPACT_REPORT_MODE,
+            None,
+        )
+    }
+}
+
 /// [`reference_report_for_impact`] with its checks bounded by `time_limit` when that is below the
 /// report's own limit, so a pass over many targets stays within one budget.
 pub(crate) fn reference_report_for_impact_within(
@@ -190,12 +226,7 @@ pub(crate) fn reference_report_for_impact_within(
         root,
         target,
         time_limit.min(ACCOUNTING_TIME_LIMIT),
-        ReportMode {
-            text_scan: false,
-            arity_exclusion: true,
-            absent_target: false,
-            access_split: false,
-        },
+        IMPACT_REPORT_MODE,
         None,
     )
 }
@@ -244,18 +275,29 @@ fn report_with(
     mode: ReportMode,
     absent_condition: Option<&str>,
 ) -> Result<ReferenceReport, QueryError> {
+    let mut accounting = Accounting::new(conn, root, time_limit);
+    report_with_accounting(&mut accounting, target, time_limit, mode, absent_condition)
+}
+
+fn report_with_accounting(
+    accounting: &mut Accounting<'_>,
+    target: &Symbol,
+    time_limit: Duration,
+    mode: ReportMode,
+    absent_condition: Option<&str>,
+) -> Result<ReferenceReport, QueryError> {
+    let conn = accounting.conn;
+    let root = accounting.root;
     let class = constructor_class(conn, target)?;
     let group = overload_group(conn, target)?;
-    let mut accounting = Accounting::new(conn, root, time_limit);
+    accounting.restart_clock(time_limit);
     accounting.absent = mode.absent_target.then(|| target.clone());
     accounting.target_condition = match absent_condition {
         Some(condition) => Some(condition.to_string()),
         None => preprocessor_condition(conn, &target.symbol_id)?,
     };
     let target_arity = match arity::group_arity(conn, root, &group, false)? {
-        Some(own) if mode.arity_exclusion => {
-            arity::widened_by_ancestors(&mut accounting, target, own)?
-        }
+        Some(own) if mode.arity_exclusion => arity::widened_by_ancestors(accounting, target, own)?,
         _ => None,
     };
     let overloads = match mode.arity_exclusion {
@@ -344,7 +386,7 @@ fn report_with(
         }
     }
 
-    let reach = sections::reach_sections(&mut accounting, target, &sites)?;
+    let reach = sections::reach_sections(accounting, target, &sites)?;
     cannot_see.splice(0..0, cannot_see_for_language(&target.language));
     cannot_see.extend(reach.notes);
     let access_counts = match mode.access_split {
@@ -1864,6 +1906,7 @@ struct Accounting<'a> {
     /// The C# `#if` condition of the branch that julie kept the target from.
     target_condition: Option<String>,
     definitions_stmt: RefCell<Option<Statement<'a>>>,
+    definitions_cache: RefCell<HashMap<String, Rc<Vec<Definition>>>>,
     import_match_stmt: Option<Statement<'a>>,
     statements: RefCell<HashMap<&'static str, Statement<'a>>>,
     external_sources: HashMap<String, bool>,
@@ -1895,6 +1938,7 @@ impl<'a> Accounting<'a> {
             absent_receiver_chain_target_stmt: RefCell::new(None),
             target_condition: None,
             definitions_stmt: RefCell::new(None),
+            definitions_cache: RefCell::new(HashMap::new()),
             import_match_stmt: None,
             statements: RefCell::new(HashMap::new()),
             external_sources: HashMap::new(),
@@ -2216,11 +2260,20 @@ impl<'a> Accounting<'a> {
         let decorated_start = if has_column(self.conn, "structural_facts", "end_byte")
             && has_column(self.conn, "symbols", "end_byte")
         {
-            "(SELECT MIN(f.start_line) FROM structural_facts f
-              WHERE f.path = s.path AND f.pattern_id LIKE '%.decorated_definition.%'
-                AND f.end_byte = s.end_byte AND f.start_byte < s.start_byte)"
+            let file_match = if has_column(self.conn, "structural_facts", "file_id")
+                && has_column(self.conn, "symbols", "file_id")
+            {
+                "f.file_id = s.file_id"
+            } else {
+                "f.path = s.path"
+            };
+            format!(
+                "(SELECT MIN(f.start_line) FROM structural_facts f
+                  WHERE {file_match} AND f.pattern_id LIKE '%.decorated_definition.%'
+                    AND f.end_byte = s.end_byte AND f.start_byte < s.start_byte)"
+            )
         } else {
-            "NULL"
+            "NULL".to_string()
         };
         format!(
             "SELECT s.symbol_id, s.name, s.kind, s.language, s.path, s.start_line,
@@ -2238,7 +2291,10 @@ impl<'a> Accounting<'a> {
         )
     }
 
-    fn definitions(&self, name: &str) -> Result<Vec<Definition>, QueryError> {
+    fn definitions(&self, name: &str) -> Result<Rc<Vec<Definition>>, QueryError> {
+        if let Some(cached) = self.definitions_cache.borrow().get(name) {
+            return Ok(Rc::clone(cached));
+        }
         let mut slot = self.definitions_stmt.borrow_mut();
         if slot.is_none() {
             let sql = self.definitions_sql();
@@ -2364,6 +2420,10 @@ impl<'a> Accounting<'a> {
                 };
             }
         }
+        let definitions = Rc::new(definitions);
+        self.definitions_cache
+            .borrow_mut()
+            .insert(name.to_string(), Rc::clone(&definitions));
         Ok(definitions)
     }
 
@@ -5823,11 +5883,40 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
         } else {
             (Some("0"), String::new())
         };
-    let predicate = crate::queries::pending_target_predicate_with_receiver_chain_status(
+    let has_type_facts = crate::queries::has_type_fact_support(conn);
+    let typed_receivers_cte = has_type_facts.then_some("typed_receivers");
+    let cte_prefix = if has_type_facts {
+        let (parent_from, parent_where) = if absent_target {
+            (
+                "FROM symbols s_target_parent",
+                "s_target_parent.symbol_id = ?10",
+            )
+        } else {
+            (
+                "FROM symbols s_target
+                 JOIN symbols s_target_parent ON s_target_parent.symbol_id = s_target.parent_symbol_id",
+                "s_target.symbol_id = ?2",
+            )
+        };
+        format!(
+            "WITH typed_receivers AS MATERIALIZED (
+                 SELECT receiver_type.resolved_type, receiver.path, receiver.name, receiver.symbol_id
+                 {parent_from}
+                 JOIN type_facts receiver_type ON receiver_type.resolved_type = s_target_parent.name
+                 JOIN symbols receiver ON receiver.symbol_id = receiver_type.symbol_id
+                 WHERE {parent_where}
+                   AND s_target_parent.name IS NOT NULL
+             ) "
+        )
+    } else {
+        String::new()
+    };
+    let predicate = crate::queries::pending_target_predicate_for_judge(
         conn,
         target,
         parent,
         receiver_chain_status,
+        typed_receivers_cte,
     );
     let evidence = evidence_sql_with_receiver_chain_status(
         conn,
@@ -5835,9 +5924,10 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
         parent,
         receiver_chain_status,
         absent_target,
+        typed_receivers_cte,
     );
     format!(
-        "SELECT p.src, p.row_id,
+        "{cte_prefix}SELECT p.src, p.row_id,
                 CASE WHEN p.src = 'I' AND p.kind IN ('type_usage', 'member_access')
                      THEN COALESCE(({predicate}), 0) ELSE 1 END AS claimed,
                 {evidence} AS basis
@@ -5895,6 +5985,7 @@ fn evidence_sql_with_receiver_chain_status(
     parent: &str,
     receiver_chain_status: Option<&str>,
     absent_target: bool,
+    typed_receivers_cte: Option<&str>,
 ) -> String {
     // The old file of a removed symbol that now imports its name binds the name to that
     // import, so the removed definition no longer proves a bare use there (a moved function).
@@ -5967,7 +6058,7 @@ fn evidence_sql_with_receiver_chain_status(
         String::new()
     };
     let receiver_type = if crate::queries::has_type_fact_support(conn) {
-        receiver_type_sql(conn, parent)
+        receiver_type_sql_from(conn, parent, typed_receivers_cte)
     } else {
         "0".to_string()
     };
@@ -5988,7 +6079,7 @@ fn evidence_sql_with_receiver_chain_status(
     );
     let package_proximity = path_proximity(&format!("{target}.path"), "p.path");
     let owner_in_scope = owner_binding_in_scope_sql(parent);
-    let built = built_receiver_sql(conn, target)
+    let built = built_receiver_sql(conn, target, parent)
         .map(|built| {
             format!(
                 "WHEN {has_receiver} AND {target}.parent_symbol_id IS NOT NULL AND {built}
@@ -6445,11 +6536,55 @@ mod tests {
             plain.len()
         );
         assert!(with_chain.contains("LEFT JOIN json_each(?5) receiver_chain_status"));
+        assert!(plain.contains("WITH typed_receivers AS MATERIALIZED"));
         assert!(
             with_chain.len() <= plain.len() + 10_000,
             "typed receiver-chain SQL should bind status without expanding the proof: plain={} chain={}",
             plain.len(),
             with_chain.len()
+        );
+    }
+
+    #[test]
+    fn definitions_sql_uses_file_id_index_for_decorated_start() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT NOT NULL, file_id TEXT NOT NULL, path TEXT, language TEXT,
+                name TEXT, kind TEXT, signature TEXT, visibility TEXT, parent_symbol_id TEXT,
+                start_line INTEGER, body_start_line INTEGER, start_byte INTEGER, end_byte INTEGER,
+                end_line INTEGER, metadata_json TEXT
+            );
+            CREATE UNIQUE INDEX idx_symbols_pk ON symbols(symbol_id);
+            CREATE INDEX idx_symbols_name_kind ON symbols(name, kind);
+            CREATE TABLE structural_facts (
+                structural_fact_id TEXT NOT NULL, file_id TEXT NOT NULL, path TEXT,
+                pattern_id TEXT, start_line INTEGER, start_byte INTEGER, end_byte INTEGER
+            );
+            CREATE INDEX idx_structural_facts_file_span
+                ON structural_facts(file_id, start_byte, end_byte);",
+        )
+        .unwrap();
+
+        let accounting = Accounting::new(&conn, Path::new("."), Duration::from_secs(1));
+        let sql = accounting.definitions_sql();
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(["target"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_structural_facts_file_span")),
+            "definitions_sql must use idx_structural_facts_file_span, got: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.contains("SCAN structural_facts")),
+            "definitions_sql must not full-scan structural_facts, got: {plan:?}"
         );
     }
 
@@ -6582,5 +6717,108 @@ mod tests {
         let sql = judge_sql(&conn, false, true);
         assert!(!sql.contains("receiver_chain_status"));
         conn.prepare(&sql).unwrap();
+    }
+
+    #[test]
+    fn impact_reporter_matches_fresh_reports_across_multiple_targets() {
+        find_julie_extract_binary().expect("julie-extract binary must be present for tests");
+        let temp = safe_tempdir();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub struct Alpha;\nimpl Alpha {\n    pub fn ping(&self) {}\n    pub fn run(&self) {}\n}\n\npub struct Beta;\nimpl Beta {\n    pub fn run(&self) {}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/use.rs"),
+            "use crate::{Alpha, Beta};\n\npub fn drive(a: &Alpha, b: &Beta) {\n    a.ping();\n    a.run();\n    b.run();\n}\n",
+        )
+        .unwrap();
+        let db = root.join(".code-kb").join("artifact.db");
+        scan_workspace(&Workspace::new(root.to_path_buf()), &db, true).unwrap();
+        let conn = open_read_only(&db).unwrap();
+
+        let alpha_ping = select_reference_target(&conn, "Alpha.ping", None).unwrap();
+        let alpha_run = select_reference_target(&conn, "Alpha.run", None).unwrap();
+        let beta_run = select_reference_target(&conn, "Beta.run", None).unwrap();
+
+        let mut reporter = ImpactReporter::new(&conn, root);
+        for target in [&alpha_ping, &alpha_run, &beta_run] {
+            let reused = reporter
+                .report_within(target, ACCOUNTING_TIME_LIMIT)
+                .unwrap();
+            let fresh =
+                reference_report_for_impact_within(&conn, root, target, ACCOUNTING_TIME_LIMIT)
+                    .unwrap();
+            let shape = |r: &ReferenceReport| {
+                r.sites
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.site.path.clone(),
+                            s.site.start_line,
+                            s.label,
+                            s.basis.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(shape(&reused), shape(&fresh), "target={}", target.name);
+            assert!(
+                reused.sites.iter().any(|s| s.label == SiteLabel::Proven),
+                "expected proven site for {}",
+                target.name
+            );
+        }
+    }
+
+    #[test]
+    fn absent_target_receiver_type_proof_uses_typed_receivers_cte() {
+        find_julie_extract_binary().expect("julie-extract binary must be present for tests");
+        let temp = safe_tempdir();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/client.ts"),
+            "export class Client {\n    send(): void {}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/caller.ts"),
+            "import { Client } from './client';\n\nexport function run(c: Client) {\n    c.send();\n}\n",
+        )
+        .unwrap();
+        let db = root.join(".code-kb").join("artifact.db");
+        scan_workspace(&Workspace::new(root.to_path_buf()), &db, true).unwrap();
+        let old_target = {
+            let conn = open_read_only(&db).unwrap();
+            select_reference_target(&conn, "Client.send", None).unwrap()
+        };
+
+        // Remove `send` from `Client`, rescan, and rebind the removed symbol's owner to the
+        // current `Client` row (matching `edit_check_op`) so absent-target `judge_sql` proves the
+        // call site through `typed_receivers`.
+        std::fs::write(root.join("src/client.ts"), "export class Client {}\n").unwrap();
+        scan_workspace(&Workspace::new(root.to_path_buf()), &db, true).unwrap();
+        let conn = open_read_only(&db).unwrap();
+        let current_client =
+            select_reference_target(&conn, "Client", Some("src/client.ts")).unwrap();
+        let mut absent_target = old_target;
+        absent_target.parent_symbol_id = Some(current_client.symbol_id);
+        let report = reference_report_for_edit(&conn, root, &absent_target, None).unwrap();
+        assert!(
+            report.sites.iter().any(|s| {
+                s.site.path == "src/caller.ts"
+                    && s.label == SiteLabel::Proven
+                    && s.basis.contains("receiver type")
+            }),
+            "expected proven receiver-type site for absent Client.send via typed_receivers CTE, got: {:?}",
+            report
+                .sites
+                .iter()
+                .map(|s| (&s.site.path, s.site.start_line, s.label, &s.basis))
+                .collect::<Vec<_>>()
+        );
     }
 }
