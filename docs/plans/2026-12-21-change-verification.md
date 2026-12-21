@@ -125,9 +125,9 @@ Paths are relative to code-kb unless prefixed by `J/` for the sibling julie-extr
 
 **Acceptance**
 
-- [ ] A real C# fixture highlights the lost parameter and the test that sets it. Restore the marker and the finding disappears. Formatting, movement, ambiguous overloads and a parser losing the attribute cannot produce a false removal.
-- [ ] A finding alone survives the empty-`changes` returns in both formatters and counts in MCP results. Test CLI JSON, paging, mixed shape changes, cuts, unavailable evidence, nested runners and commands with spaces.
-- [ ] Preserve proven-site counts, exit codes, hook decisions and public Rust callers. Run `edit_findings_test`, `edit_check_test`, `cli_test` and `mcp_test` through the appropriate worker gates and commit V1.
+- [x] A real C# fixture highlights the lost parameter and the test that sets it. Restore the marker and the finding disappears. Formatting, movement, ambiguous overloads and a parser losing the attribute cannot produce a false removal.
+- [x] A finding alone survives the empty-`changes` returns in both formatters and counts in MCP results. Test CLI JSON, paging, mixed shape changes, cuts, unavailable evidence, nested runners and commands with spaces.
+- [x] Preserve proven-site counts, exit codes, hook decisions and public Rust callers. Run `edit_findings_test`, `edit_check_test`, `cli_test` and `mcp_test` through the appropriate worker gates and commit V1.
 
 ### V2 · Cover additions and lost HTTP registrations
 

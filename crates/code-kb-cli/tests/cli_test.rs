@@ -1,4 +1,10 @@
+mod verification;
+
 use std::process::Command;
+use verification::{
+    add_proven_shape_change, make_marker_parse_gap, marker_removal_repo, restore_marker_control,
+    run_cli, stop_output,
+};
 
 #[cfg(unix)]
 fn extractor_wrapper_failing_update(
@@ -346,6 +352,163 @@ fn run_refs(root: &std::path::Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn cli_check_reports_marker_findings_without_shape_changes_and_pages_them_with_commands() {
+    let repo = marker_removal_repo();
+    let root = repo.path();
+
+    let output = run_cli(root, &["--json", "check"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["changes"], serde_json::json!([]), "{report:#}");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 4, "{report:#}");
+    let last_subject = findings[3]["subject"].as_str().unwrap();
+    let rating = findings
+        .iter()
+        .find(|finding| finding["subject"] == "Rating.Stars")
+        .unwrap();
+    assert_eq!(rating["kind"], "marker_removed", "{rating:#}");
+    assert_eq!(rating["before"], "[Parameter]", "{rating:#}");
+    assert!(rating["after"].is_null(), "{rating:#}");
+    assert_eq!(rating["side"], "base", "{rating:#}");
+    let test = rating["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|test| {
+            test["name"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("RatingStarsCanBeSet")
+        })
+        .unwrap();
+    assert!(
+        test["command"].as_str().unwrap().contains("UI Tests"),
+        "{test:#}"
+    );
+
+    let text = run_cli(root, &["check", "--limit", "3"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("no symbol changed shape"), "{text}");
+    assert!(text.contains("Rating.Stars"), "{text}");
+    assert!(text.contains("3 of 4"), "{text}");
+    assert!(text.contains("offset 3"), "{text}");
+    assert!(!text.contains(last_subject), "{text}");
+
+    let page = run_cli(root, &["check", "--offset", "3", "--limit", "1"]);
+    assert!(page.status.success());
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains(last_subject), "{page}");
+    assert!(page.contains("no test was run"), "{page}");
+    assert!(page.contains("Coverage limits"), "{page}");
+
+    let fail_on_proven = run_cli(root, &["check", "--fail-on-proven"]);
+    assert_eq!(fail_on_proven.status.code(), Some(0));
+    assert_eq!(stop_output(root), "");
+    let state = code_kb_core::read_session(root, "marker-check").unwrap();
+    assert!(state.checked_diff.is_some(), "{state:?}");
+    assert!(state.blocked_diff.is_none(), "{state:?}");
+
+    add_proven_shape_change(root);
+    let mixed = run_cli(root, &["--json", "check"]);
+    assert!(mixed.status.success());
+    let mixed: serde_json::Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    assert!(
+        !mixed["changes"].as_array().unwrap().is_empty(),
+        "{mixed:#}"
+    );
+    assert_eq!(mixed["findings"].as_array().unwrap().len(), 4, "{mixed:#}");
+    assert_eq!(
+        run_cli(root, &["check", "--fail-on-proven"]).status.code(),
+        Some(3)
+    );
+    assert!(stop_output(root).contains("\"decision\":\"block\""));
+    assert!(
+        code_kb_core::read_session(root, "marker-check")
+            .unwrap()
+            .blocked_diff
+            .is_some()
+    );
+}
+
+#[test]
+fn cli_check_reports_parse_gaps_and_preserves_them_on_a_text_page() {
+    let repo = marker_removal_repo();
+    let root = repo.path();
+    make_marker_parse_gap(root);
+
+    let output = run_cli(root, &["--json", "check"]);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["subject"] != "Rating.Stars"),
+        "{report:#}"
+    );
+    assert!(
+        report["cuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cut| cut.as_str().unwrap_or_default().contains("parse")),
+        "{report:#}"
+    );
+
+    let page = run_cli(root, &["check", "--offset", "1", "--limit", "1"]);
+    assert!(page.status.success());
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains("UI/Components.cs"), "{page}");
+    assert!(page.contains("parse"), "{page}");
+}
+
+#[test]
+fn cli_check_clean_scope_and_empty_shape_test_guidance_are_visible() {
+    let repo = marker_removal_repo();
+    let root = repo.path();
+    restore_marker_control(root);
+
+    let clean = run_cli(root, &["check"]);
+    assert!(clean.status.success());
+    let clean = String::from_utf8(clean.stdout).unwrap();
+    assert!(clean.contains("Scope checked: no changed files"), "{clean}");
+
+    let report = code_kb_core::VerificationReport {
+        check: code_kb_core::EditCheck {
+            rev: "HEAD".to_string(),
+            source: code_kb_core::BaseSource::Head,
+            files_changed: 1,
+            changes: Vec::new(),
+            tests: Vec::new(),
+            tests_found: 0,
+            tests_incomplete: vec!["two reference sites were not checked in time".to_string()],
+            broader_test_command: Some("dotnet test".to_string()),
+            tests_without_command: Vec::new(),
+            tests_without_command_found: 0,
+            cuts: Vec::new(),
+            diff_hash: "test".to_string(),
+        },
+        findings: Vec::new(),
+    };
+    let text = code_kb_core::formatters::format_verification_report(&report);
+    assert!(
+        text.contains("two reference sites were not checked in time"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Broader test command: `dotnet test`"),
+        "{text}"
+    );
 }
 
 #[test]

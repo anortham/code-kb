@@ -763,7 +763,13 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   constructed through a proven `__init__` path at depth 3. The supplemental search
   uses at most 500 ms of the existing file budget, flags an early stop with
   `module_tests_incomplete` and contributes to the count beyond a shallower depth.
-- Edit check: `check_edit` (CLI `code-kb check [--base REV]`, `edit_check_op` in `ops.rs`) compares the
+- Explicit checks return a flattened `VerificationReport`. Keep `findings` separate from `changes`.
+  Report lost contract markers from uniquely paired declarations even without a shape change.
+  Prefer direct tests and retain reference labels, evidence locations, revision sides and coverage
+  limits. Show three advisory findings by default. Shape checks have priority under the shared
+  budgets. Keep `EditCheck`, `ShapeChange`, `SessionState` and the shape-only Stop path compatible.
+  See [edit checks](docs/edit-check.md#advisory-findings).
+- Edit check: `check_edit` (CLI `code-kb check [--base REV]`, `verify_edit_op` in `ops.rs`) compares the
   working tree with a base revision (the given `base`, else the session base, else `HEAD`) and lists each
   symbol whose shape changed: removed or renamed, its parameters or signature, the fields of a class,
   struct, or record, or the variants of an enum. Each change lists the sites the diff reached, the

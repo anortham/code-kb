@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use crate::db::{DbError, ensure_fts_index_path};
-use crate::edit_check::{self, BaseRequest, EditCheck, EditCheckError, EditLimits, PendingCheck};
+use crate::edit_check::{
+    self, BaseRequest, EditCheck, EditCheckError, EditLimits, PendingCheck, VerificationReport,
+};
 use crate::formatters::{
     OUTLINE_NAMES_PER_FILE, OUTPUT_BUDGET_CHARS, OutlineNode, add_path_to_outline,
     add_unsupported_to_outline, format_context_slices, format_file_skeleton,
@@ -520,7 +522,7 @@ pub fn get_symbol_body_selected_op(
     file_path: Option<&str>,
 ) -> Result<(Symbol, String), OpError> {
     let mut symbol = resolve_symbol_op(workspace, db_path, conn, selector, file_path)?;
-    if let Some((start_byte, start_line)) = decorated_start(conn, &symbol) {
+    if let Some((start_byte, start_line)) = queries::decorated_start(conn, &symbol) {
         symbol.start_byte = start_byte;
         symbol.start_line = start_line;
     }
@@ -786,41 +788,6 @@ fn overload_selectors(
         .into_iter()
         .map(|symbol| SymbolSelector::Id(symbol.symbol_id))
         .collect())
-}
-
-/// The byte and line where the decorators above a Python symbol begin: julie starts the symbol at
-/// its `def` or `class` line and records the decorated block as a `decorated_definition` fact.
-fn decorated_start(conn: &Connection, symbol: &Symbol) -> Option<(usize, usize)> {
-    let use_file_id =
-        !symbol.file_id.is_empty() && queries::has_column(conn, "structural_facts", "file_id");
-    let (sql, key) = if use_file_id {
-        (
-            "SELECT start_byte, start_line FROM structural_facts
-             WHERE file_id = ?1 AND pattern_id LIKE '%.decorated_definition.%'
-               AND end_byte = ?2 AND start_byte < ?3
-             ORDER BY start_byte DESC LIMIT 1",
-            symbol.file_id.as_str(),
-        )
-    } else {
-        (
-            "SELECT start_byte, start_line FROM structural_facts
-             WHERE path = ?1 AND pattern_id LIKE '%.decorated_definition.%'
-               AND end_byte = ?2 AND start_byte < ?3
-             ORDER BY start_byte DESC LIMIT 1",
-            symbol.path.as_str(),
-        )
-    };
-    conn.query_row(
-        sql,
-        rusqlite::params![key, symbol.end_byte as i64, symbol.start_byte as i64],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)? as usize,
-                row.get::<_, i64>(1)? as usize,
-            ))
-        },
-    )
-    .ok()
 }
 
 /// Retrieve a complete context slice for a symbol, guaranteeing fresh offsets.
@@ -1299,17 +1266,45 @@ pub fn edit_check_op(
     conn: &Connection,
     base: Option<&str>,
 ) -> Result<EditCheck, OpError> {
+    Ok(pending_edit(workspace, conn, base)?.run(workspace, db_path, conn)?)
+}
+
+/// Checks shapes and advisory changes against the explicit base, session base or HEAD.
+pub fn verify_edit_op(
+    workspace: &Workspace,
+    db_path: &Path,
+    conn: &Connection,
+    base: Option<&str>,
+) -> Result<VerificationReport, OpError> {
+    Ok(pending_edit(workspace, conn, base)?.verify(workspace, db_path, conn)?)
+}
+
+/// Runs an explicit verification with the specified revision source and resource limits.
+pub fn verify_edit_with(
+    workspace: &Workspace,
+    db_path: &Path,
+    conn: &Connection,
+    request: BaseRequest<'_>,
+    limits: EditLimits,
+) -> Result<VerificationReport, OpError> {
+    Ok(edit_check::prepare(workspace, conn, request, limits)?.verify(workspace, db_path, conn)?)
+}
+
+fn pending_edit(
+    workspace: &Workspace,
+    conn: &Connection,
+    base: Option<&str>,
+) -> Result<PendingCheck, OpError> {
     match base.map(str::trim).filter(|rev| !rev.is_empty()) {
-        Some(rev) => edit_check_with(
+        Some(rev) => Ok(edit_check::prepare(
             workspace,
-            db_path,
             conn,
             BaseRequest::Given(rev),
             EditLimits::default(),
-        ),
+        )?),
         None => {
             let session_base = edit_check::latest_session_base(&workspace.canonical_root);
-            edit_check_session_op(workspace, db_path, conn, session_base.as_deref())
+            edit_check_session_diff(workspace, conn, session_base.as_deref())
         }
     }
 }

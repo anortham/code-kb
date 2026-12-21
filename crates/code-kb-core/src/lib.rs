@@ -29,9 +29,10 @@ pub use db::{
     open_read_only, open_read_write,
 };
 pub use edit_check::{
-    BaseRequest, BaseSource, BlockedSite, EditCheck, EditCheckError, EditLimits, EditSite,
-    PendingCheck, SessionLock, SessionState, ShapeChange, any_site_edited, head_commit,
-    is_session_id, latest_session_base, lock_session, mark_sites, prune_sessions, read_session,
+    BaseRequest, BaseSource, BlockedSite, EditCheck, EditCheckError, EditLimits, EditSite, Finding,
+    FindingEvidence, FindingKind, PendingCheck, RevisionSide, SessionLock, SessionState,
+    ShapeChange, VerificationReport, any_site_edited, head_commit, is_session_id,
+    latest_session_base, lock_session, mark_sites, prune_sessions, read_session,
     record_session_base, write_session,
 };
 pub use formatters::{
@@ -39,7 +40,8 @@ pub use formatters::{
     format_context_slices, format_edit_check, format_fact_categories, format_file_skeleton,
     format_find_symbol_results, format_import_summary, format_no_facts, format_reference_report,
     format_references, format_search_results, format_stop_reason, format_structural_facts,
-    format_symbol_bodies, format_symbol_body, no_facts_heading, stop_sites,
+    format_symbol_bodies, format_symbol_body, format_verification_report,
+    format_verification_report_page, no_facts_heading, stop_sites,
 };
 pub use models::{
     AccessCounts, BlastRadiusResult, CallersReportSites, CallingTest, ConstructionSite,
@@ -56,7 +58,7 @@ pub use ops::{
     fit_context_slices_to_budget, get_context_slice_op, get_context_slice_selected_op,
     get_context_slices_selected_op, get_symbol_bodies_selected_op, get_symbol_body_op,
     get_symbol_body_selected_op, lookup_symbols_op, lookup_symbols_with_body_op,
-    render_symbol_lookup, resolve_symbol_op,
+    render_symbol_lookup, resolve_symbol_op, verify_edit_op, verify_edit_with,
 };
 pub use queries::{
     QueryError, compute_blast_radius, compute_blast_radius_scoped,

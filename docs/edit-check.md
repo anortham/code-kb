@@ -1,14 +1,25 @@
 # Edit check
 
-`check_edit` (CLI `code-kb check`) compares the working tree with a base revision after you edit. It lists the symbols whose shape changed and every site of each that your diff did not reach. The `Stop` and `SubagentStop` hooks run the same check. This file holds every rule; `CLAUDE.md` and `AGENTS.md` hold the summary. Change this file with the code.
+`check_edit` (CLI `code-kb check`) compares the working tree with a base revision after you edit. It lists shape changes, the sites the diff missed, and advisory findings that deserve a test. Stop and SubagentStop only run the shape check.
 
-The code is `edit_check.rs` and `edit_check/` in `code-kb-core` (`edit_check_op` in `ops.rs`, `format_edit_check` and `format_stop_reason` in `formatters.rs`) and `hooks.rs` in `code-kb-cli`.
+The core entry point is `verify_edit_op` in `ops.rs`. It runs the existing `PendingCheck` once and adds findings in `edit_check/findings.rs`. Existing Rust callers of `edit_check_op` and `PendingCheck::run` keep the original `EditCheck`. Neither the shape report nor session state gained required fields.
 
 ## Calls
 
 - MCP `check_edit(project_root, base?, offset?, limit?)`. `base` is a git revision, optional.
 - CLI `code-kb check [--base REV] [--offset N] [--limit N] [--fail-on-proven] [--json]`. The text equals the MCP text. The command exits 0 whatever sites it lists, 1 on an error, and 2 on a usage error. With `--fail-on-proven` it exits 3 after the text or the JSON when a change has a `proven` site outside the diff, so a script can gate on it; a `likely` or `unresolved` site keeps exit 0. MCP `check_edit` has no such option. `--json` prints the whole check: `rev`, `source` (`given`, `session`, or `head`), `files_changed`, `changes` (each with `kind`, `display`, `path`, `line`, `change`, `in_diff`, `proven`, `likely`, `unresolved`), `tests` (at most 50 commands), `tests_found` (the number of different commands found), `tests_incomplete` (the reasons above), `broader_test_command` (or `null`), `tests_without_command` (at most 50 tests, each with `symbol_id`, `name`, `path`, and `line`), `tests_without_command_found` (the number of different tests without a command), `cuts`, and `diff_hash`. A site has `path`, `line`, `caller`, and, when the note applies, `note`.
 - `code-kb hook Stop` and `code-kb hook SubagentStop` read the hook JSON on stdin. `code-kb hook SessionStart` records the base.
+
+## Advisory findings
+
+The explicit CLI and MCP check shows up to three findings by default. Use `--offset 3 --limit 3` or `offset=3, limit=3` for the next page. The same window applies separately to each paged section. JSON keeps the existing top-level fields and adds `findings`, even when `changes` is empty. Advisory findings never trigger `--fail-on-proven`, Stop or SubagentStop.
+
+A finding names its `kind`, `subject`, `before` and `after` values when available, `path`, `line` and `side` (`base` or `current`). The side applies to the location, including the old path of a Git rename. Each item in `evidence` has its own location, side and reason. The declaration location includes its decorators where the extractor records the decorated block. No raw annotation arguments are printed.
+
+- `marker_removed` compares the normalized annotation key and its carrier on a unique declaration with the same owner chain, kind and name. A shift in line numbers, a moved file or an argument-only edit does not establish a loss. Ambiguous overloads stay unpaired for this check.
+- A marker qualifies when it has a recognized role in the language or at least two thirds of two or more other siblings carry it at the base. Examples include Blazor parameters, purity attributes, Python descriptor decorators, test discovery, injection and serialization. The [language notes](language-support.md#advisory-checks) cover the limits. Names establish a change in syntax. They cannot prove how a framework will interpret it.
+- The first three distinct suggested tests per finding include a path, line, selection reason and the runner command when available. Direct tests precede those reached through callers. The full command list shares the shape check's round-robin selection and 50-command limit. An unconfigured test retains its location. The index never runs a test.
+- Shape checks consume the shared file, subject and time limits first. The comparison uses at most 4,096 marker rows per changed file and side, skips over-limit files and shows up to eight evidence rows per finding. Failed refreshes, missing tables, parser errors on either side and budget exhaustion appear in `cuts`. Check each finding's `coverage` and the overall test limits before deciding what else to run.
 
 ## Text
 

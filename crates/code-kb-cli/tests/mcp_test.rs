@@ -3,6 +3,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+#[allow(dead_code)]
+mod verification;
+use verification::marker_removal_repo;
 
 #[test]
 fn receiver_reference_labels_match_the_mcp_contract() {
@@ -3390,7 +3393,7 @@ fn test_mcp_check_edit_is_described_and_takes_an_optional_base() {
 
     assert_eq!(
         check["description"],
-        "After you edit: the symbols whose shape changed against the session base (or base, or HEAD) and every site of each that your diff did not reach. Run it before you say a change is done. Text output supports bounded pages for each folded section; each call reads the current index, keep the same project_root and base, and restart at offset 0 after index changes. The default page size is 12; page limit is at most 200 and offset may extend beyond 200."
+        "After you edit: compares symbol shapes and reports advisory evidence for removed contract markers, with source evidence, up to 3 related tests, and coverage limits per finding. Only proven stale shape sites affect the Stop hook or --fail-on-proven. Run it before you say a change is done. Text pages use 12 shape rows and show 3 findings by default; page with offset and limit (at most 200, offset may exceed 200). Each call reads the current index; keep the same project_root and base, and restart at offset 0 after index changes."
     );
     let properties = check["inputSchema"]["properties"].as_object().unwrap();
     let mut names: Vec<&str> = properties.keys().map(String::as_str).collect();
@@ -3402,6 +3405,39 @@ fn test_mcp_check_edit_is_described_and_takes_an_optional_base() {
         "Git revision to compare with (default: the session base, else HEAD)."
     );
     assert_eq!(check["inputSchema"]["required"], json!(["project_root"]));
+}
+
+#[test]
+fn mcp_check_edit_keeps_findings_on_empty_and_paged_shape_reports() {
+    let repo = marker_removal_repo();
+    let root = repo.path();
+    let cli = cli_stdout(root, &["check"]);
+    let json = verification::run_cli(root, &["--json", "check"]);
+    assert!(json.status.success());
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let last_subject = report["findings"][3]["subject"].as_str().unwrap();
+    let mut session = McpSession::start(serve_command(root));
+
+    let result = session.call("check_edit", json!({"project_root": root}));
+    assert_ne!(result["isError"], true, "{result}");
+    let text = result_text(&result);
+    assert_eq!(text, cli);
+    assert!(text.contains("no symbol changed shape"), "{text}");
+    assert!(text.contains("Rating.Stars"), "{text}");
+    assert!(text.contains("3 of 4"), "{text}");
+    assert!(text.contains("offset 3"), "{text}");
+    assert!(!text.contains(last_subject), "{text}");
+
+    let page_cli = cli_stdout(root, &["check", "--offset", "3", "--limit", "1"]);
+    let page = session.call(
+        "check_edit",
+        json!({"project_root": root, "offset": 3, "limit": 1}),
+    );
+    assert_ne!(page["isError"], true, "{page}");
+    assert_eq!(result_text(&page), page_cli);
+    assert!(result_text(&page).contains(last_subject), "{page}");
+    assert!(result_text(&page).contains("no test was run"), "{page}");
+    session.finish();
 }
 
 fn git_in(root: &Path, args: &[&str]) -> String {

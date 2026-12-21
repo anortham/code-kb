@@ -7,14 +7,14 @@ use code_kb_core::formatters::ZERO_LIMIT_NOTICE;
 use code_kb_core::workspace::{NO_PROJECT_MARKER_REASON, paths_equal};
 use code_kb_core::{
     Connection, MAX_CONTEXT_OVERLOADS, SymbolSelector, WatcherHandle, Workspace, WorkspaceError,
-    create_index, edit_check_op, ensure_fts_index_path, ensure_index_matches_extractor,
-    file_sizes_for_paths, file_skeleton_op_with, find_references_for_symbol_ext,
-    fit_bodies_to_budget, fit_context_slices_to_budget, format_context_slices,
-    format_symbol_bodies, get_context_slices_selected_op, get_symbol_bodies_selected_op,
-    installed_extractor_version, is_project_root, is_unreadable_database,
-    lookup_symbols_with_body_op, open_global_telemetry_db, open_read_only, reconcile_offline_edits,
-    record_tool_call, record_tool_call_conn, reference_report, render_symbol_lookup,
-    resolve_symbol_op, scan_remedy, select_reference_target, start_watcher,
+    create_index, ensure_fts_index_path, ensure_index_matches_extractor, file_sizes_for_paths,
+    file_skeleton_op_with, find_references_for_symbol_ext, fit_bodies_to_budget,
+    fit_context_slices_to_budget, format_context_slices, format_symbol_bodies,
+    get_context_slices_selected_op, get_symbol_bodies_selected_op, installed_extractor_version,
+    is_project_root, is_unreadable_database, lookup_symbols_with_body_op, open_global_telemetry_db,
+    open_read_only, reconcile_offline_edits, record_tool_call, record_tool_call_conn,
+    reference_report, render_symbol_lookup, resolve_symbol_op, scan_remedy,
+    select_reference_target, start_watcher, verify_edit_op,
 };
 
 use super::protocol::{CallToolResult, JsonRpcRequest, JsonRpcResponse, Tool};
@@ -563,7 +563,7 @@ impl McpServer {
             },
             Tool {
                 name: "check_edit".to_string(),
-                description: "After you edit: the symbols whose shape changed against the session base (or base, or HEAD) and every site of each that your diff did not reach. Run it before you say a change is done. Text output supports bounded pages for each folded section; each call reads the current index, keep the same project_root and base, and restart at offset 0 after index changes. The default page size is 12; page limit is at most 200 and offset may extend beyond 200.".to_string(),
+                description: "After you edit: compares symbol shapes and reports advisory evidence for removed contract markers, with source evidence, up to 3 related tests, and coverage limits per finding. Only proven stale shape sites affect the Stop hook or --fail-on-proven. Run it before you say a change is done. Text pages use 12 shape rows and show 3 findings by default; page with offset and limit (at most 200, offset may exceed 200). Each call reads the current index; keep the same project_root and base, and restart at offset 0 after index changes.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -574,13 +574,13 @@ impl McpServer {
                         "offset": {
                             "type": "integer",
                             "minimum": 0,
-                            "description": "Text page offset per folded section (default: 0). restart at offset 0 after an index change. The offset may exceed 200."
+                            "description": "Text page offset for shape rows and findings (default: 0). Restart at offset 0 after an index change. The offset may exceed 200."
                         },
                         "limit": {
                             "type": "integer",
                             "minimum": 0,
                             "maximum": code_kb_core::queries::MAX_RESULT_LIMIT,
-                            "description": "Page size per folded section (default: 12 when paging is requested; maximum 200)."
+                            "description": "Page size for shape rows and findings (default: 12 when paging is requested; first 3 findings are shown by default; maximum 200)."
                         }
                     }
                 }),
@@ -1384,11 +1384,19 @@ impl McpServer {
                     return CallToolResult::text(ZERO_LIMIT_NOTICE.to_string())
                         .with_logical_result_count(0);
                 }
-                match edit_check_op(&self.workspace, &self.db_path, &conn, base) {
-                    Ok(check) => CallToolResult::text(
-                        code_kb_core::formatters::format_edit_check_page(&check, offset, limit),
-                    )
-                    .with_logical_result_count(check.changes.len()),
+                match verify_edit_op(&self.workspace, &self.db_path, &conn, base) {
+                    Ok(report) => {
+                        let text = if offset == 0 && arguments.get("limit").is_none() {
+                            code_kb_core::formatters::format_verification_report(&report)
+                        } else {
+                            code_kb_core::formatters::format_verification_report_page(
+                                &report, offset, limit,
+                            )
+                        };
+                        CallToolResult::text(text).with_logical_result_count(
+                            report.check.changes.len() + report.findings.len(),
+                        )
+                    }
                     Err(e) => CallToolResult::error(e.to_string()),
                 }
             }

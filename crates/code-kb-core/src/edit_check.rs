@@ -8,6 +8,7 @@
 mod arms;
 mod binding;
 mod fields;
+mod findings;
 mod git;
 mod session;
 mod signatures;
@@ -44,6 +45,7 @@ use crate::workspace::{Workspace, is_hard_excluded};
 use arms::Verdict;
 use binding::{OverloadBinding, TypedOverloads};
 use fields::FieldChange;
+pub use findings::{Finding, FindingEvidence, FindingKind, RevisionSide, VerificationReport};
 use git::{ChangedFile, Git, Hunks};
 pub use session::{
     BlockedSite, SessionLock, SessionState, any_site_edited, is_session_id, latest_session_base,
@@ -395,6 +397,25 @@ impl PendingCheck {
         db_path: &Path,
         conn: &Connection,
     ) -> Result<EditCheck, EditCheckError> {
+        Ok(self.compare(workspace, db_path, conn, false)?.check)
+    }
+
+    pub(crate) fn verify(
+        self,
+        workspace: &Workspace,
+        db_path: &Path,
+        conn: &Connection,
+    ) -> Result<VerificationReport, EditCheckError> {
+        self.compare(workspace, db_path, conn, true)
+    }
+
+    fn compare(
+        self,
+        workspace: &Workspace,
+        db_path: &Path,
+        conn: &Connection,
+        verify: bool,
+    ) -> Result<VerificationReport, EditCheckError> {
         let budget = Budget {
             started: self.started,
             limit: self.limits.time,
@@ -426,32 +447,43 @@ impl PendingCheck {
             diff_hash,
         };
         if files.is_empty() {
-            return Ok(check);
+            return Ok(check.into());
         }
         if budget.spent() {
             check.cuts.push(budget.cut("the changed files were read"));
-            return Ok(check);
+            return Ok(check.into());
         }
 
         let hunks = git.new_side_hunks(&base.diff_base, &files)?;
-        refresh_files(workspace, db_path, conn, &files, &budget);
+        let stale = refresh_files(workspace, db_path, conn, &files, &budget);
+        if verify && budget.spent() {
+            check.cuts.push(budget.cut("the base was indexed"));
+            return Ok(check.into());
+        }
         let Some(base_index) = BaseIndex::build(&git, workspace, &base, &files)? else {
-            return Ok(check);
+            if verify {
+                check.cuts.push("No comparable base files. Marker and registration changes are unknown and no pre-existing peers could be checked.".into());
+            }
+            return Ok(check.into());
         };
         if budget.spent() {
             check.cuts.push(budget.cut("the shapes were compared"));
-            return Ok(check);
+            return Ok(check.into());
         }
 
-        let Detected {
-            mut candidates,
-            cuts,
-        } = Detector {
+        let detector = Detector {
             conn,
             root,
             base: &base_index,
+        };
+        let Detected {
+            mut candidates,
+            cuts,
+            mut compared,
+        } = detector.detect(&files)?;
+        if !verify {
+            compared.clear();
         }
-        .detect(&files)?;
         check.cuts.extend(cuts);
         if candidates.len() > limits.symbols {
             for candidate in &mut candidates {
@@ -516,8 +548,19 @@ impl PendingCheck {
                 .then_with(|| a.line.cmp(&b.line))
                 .then_with(|| a.display.cmp(&b.display))
         });
+        let findings = if verify {
+            findings::Advisories {
+                budget: &budget,
+                slots: limits.symbols.saturating_sub(total),
+                lister: &lister,
+                stale: &stale,
+            }
+            .collect(&detector, &compared, &mut check, &mut found)
+        } else {
+            Vec::new()
+        };
         found.fill(root, &mut check);
-        Ok(check)
+        Ok(VerificationReport { check, findings })
     }
 }
 
@@ -756,14 +799,16 @@ fn refresh_files(
     conn: &Connection,
     files: &[ChangedFile],
     budget: &Budget,
-) {
+) -> HashSet<String> {
+    let mut stale = HashSet::new();
     for file in files {
         let moved_from = file.base_path.as_deref().filter(|old| *old != file.path);
         for path in std::iter::once(file.path.as_str()).chain(moved_from) {
             if budget.spent() {
-                return;
+                return stale;
             }
             if let Err(error) = ensure_fresh_file(workspace, db_path, conn, path) {
+                stale.insert(file.path.clone());
                 warn!(
                     path,
                     "could not refresh a changed file in the index: {error}"
@@ -771,6 +816,7 @@ fn refresh_files(
             }
         }
     }
+    stale
 }
 
 /// The index of the changed files as they were at the base revision. It lives in a folder under
@@ -912,6 +958,7 @@ fn is_plain_relative(path: &str) -> bool {
 /// The rows of one changed file on both sides, with their pairing, and the lines of the working
 /// file that the extractor could not parse.
 struct ComparedFile {
+    changed: ChangedFile,
     before: Vec<Row>,
     after: Vec<Row>,
     pairing: Pairing,
@@ -920,6 +967,7 @@ struct ComparedFile {
 
 /// The shape changes of a check and the cuts that its comparison stated.
 struct Detected {
+    compared: Vec<ComparedFile>,
     candidates: Vec<Candidate>,
     cuts: Vec<String>,
 }
@@ -1531,6 +1579,7 @@ impl Detector<'_> {
             });
             unreadable.push(lost);
             compared.push(ComparedFile {
+                changed: file.clone(),
                 before,
                 after,
                 pairing,
@@ -1574,7 +1623,11 @@ impl Detector<'_> {
             .zip(unreadable)
             .filter_map(|(file, lost)| file.errors.cut(&in_source_order(&file.before, lost)))
             .collect();
-        Ok(Detected { candidates, cuts })
+        Ok(Detected {
+            candidates,
+            cuts,
+            compared,
+        })
     }
 
     /// The removed symbols that reappear with the same key in another changed file of a scope

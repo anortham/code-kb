@@ -1227,6 +1227,15 @@ impl CommandFinder {
         }
     }
 
+    /// Resolves project-relative .NET filters when a check spans several test projects.
+    pub(crate) fn scoped_test(&mut self, path: &str, command: String) -> Option<String> {
+        if !command.starts_with("dotnet test --filter ") {
+            return Some(command);
+        }
+        let (directory, _) = self.nearest_broader_command(parent_dir(path), TestFamily::Dotnet)?;
+        Some(in_folder(&directory, command))
+    }
+
     /// The configured command for the broader suite nearest to `path`.
     pub fn broader_test_command(&mut self, path: Option<&str>) -> Option<String> {
         if let Some(path) = path {

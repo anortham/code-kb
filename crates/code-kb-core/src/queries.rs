@@ -8922,6 +8922,40 @@ fn module_level_type_sql(alias: &str) -> String {
     )
 }
 
+/// The byte and line where the decorators above a Python symbol begin: julie starts the symbol at
+/// its `def` or `class` line and records the decorated block as a `decorated_definition` fact.
+pub(crate) fn decorated_start(conn: &Connection, symbol: &Symbol) -> Option<(usize, usize)> {
+    let use_file_id = !symbol.file_id.is_empty() && has_column(conn, "structural_facts", "file_id");
+    let (sql, key) = if use_file_id {
+        (
+            "SELECT start_byte, start_line FROM structural_facts
+             WHERE file_id = ?1 AND pattern_id LIKE '%.decorated_definition.%'
+               AND end_byte = ?2 AND start_byte < ?3
+             ORDER BY start_byte DESC LIMIT 1",
+            symbol.file_id.as_str(),
+        )
+    } else {
+        (
+            "SELECT start_byte, start_line FROM structural_facts
+             WHERE path = ?1 AND pattern_id LIKE '%.decorated_definition.%'
+               AND end_byte = ?2 AND start_byte < ?3
+             ORDER BY start_byte DESC LIMIT 1",
+            symbol.path.as_str(),
+        )
+    };
+    conn.query_row(
+        sql,
+        rusqlite::params![key, symbol.end_byte as i64, symbol.start_byte as i64],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)? as usize,
+                row.get::<_, i64>(1)? as usize,
+            ))
+        },
+    )
+    .ok()
+}
+
 /// The longest marker text a convention shows before it is cut.
 const CONVENTION_TEXT_CHARS: usize = 60;
 

@@ -5,15 +5,14 @@ use std::process::ExitCode;
 use code_kb_core::formatters::ZERO_LIMIT_NOTICE;
 use code_kb_core::workspace::NO_PROJECT_MARKER_REASON;
 use code_kb_core::{
-    SymbolSelector, Workspace, WorkspaceError, codebase_outline_op, edit_check_op,
-    ensure_fresh_file, ensure_fts_index_path, file_skeleton_op_with,
-    find_references_for_symbol_ext, fit_bodies_to_budget, fit_context_slices_to_budget,
-    format_context_slices, format_edit_check, format_fact_categories, format_search_results,
-    format_structural_facts, format_symbol_bodies, fts_search_symbols_explained,
-    get_context_slices_selected_op, get_symbol_bodies_selected_op,
+    SymbolSelector, Workspace, WorkspaceError, codebase_outline_op, ensure_fresh_file,
+    ensure_fts_index_path, file_skeleton_op_with, find_references_for_symbol_ext,
+    fit_bodies_to_budget, fit_context_slices_to_budget, format_context_slices,
+    format_fact_categories, format_search_results, format_structural_facts, format_symbol_bodies,
+    fts_search_symbols_explained, get_context_slices_selected_op, get_symbol_bodies_selected_op,
     list_structural_fact_categories_scoped, load_file_symbols, lookup_symbols_with_body_op,
     open_read_only, qualify_members, queries, reference_report, render_symbol_lookup,
-    resolve_symbol_op, scan_workspace, select_reference_target,
+    resolve_symbol_op, scan_workspace, select_reference_target, verify_edit_op,
 };
 
 mod hooks;
@@ -115,7 +114,7 @@ pub enum Command {
     Refs(RefsArgs),
     /// Predict downstream impact and which tests to run before or after changes.
     BlastRadius(BlastRadiusArgs),
-    /// After you edit: the symbols whose shape changed against the session base (or --base, or HEAD) and every site of each that your diff did not reach.
+    /// Compare the diff with the session base (or --base, or HEAD) for shape changes and advisory evidence of removed contract markers. Findings include source evidence, linked tests and commands when available, and coverage limits; only proven stale shape sites affect Stop or --fail-on-proven.
     Check(CheckArgs),
     /// Alias for blast-radius.
     Impact(BlastRadiusArgs),
@@ -284,10 +283,10 @@ pub struct CheckArgs {
     /// Exit with code 3 after the report when a change has a proven site outside the diff (default: exit 0; errors exit 1; usage errors exit 2).
     #[arg(long)]
     pub fail_on_proven: bool,
-    /// Text page offset per folded section; page limit is at most 200, while offset may extend beyond 200.
+    /// Text page offset for shape rows and findings; page limit is at most 200, while offset may extend beyond 200.
     #[arg(long, default_value_t = 0)]
     pub offset: usize,
-    /// Text page size for folded sections (0-200; omitted keeps the compact default).
+    /// Text page size for shape rows and findings (0-200; omitted shows at most 3 findings).
     #[arg(long, value_parser = parse_result_limit)]
     pub limit: Option<usize>,
 }
@@ -909,24 +908,33 @@ fn main() -> anyhow::Result<ExitCode> {
                 .limit
                 .unwrap_or(code_kb_core::formatters::DEFAULT_EDIT_PAGE_SIZE);
             queries::validate_result_page(args.offset, page_limit)?;
-            let check = edit_check_op(&workspace, &db_path, &conn, args.base.as_deref())?;
+            let report = verify_edit_op(&workspace, &db_path, &conn, args.base.as_deref())?;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&check)?);
+                println!("{}", serde_json::to_string_pretty(&report)?);
             } else if page_limit == 0 {
                 print!("{ZERO_LIMIT_NOTICE}");
             } else if args.offset == 0 && args.limit.is_none() {
-                print!("{}", format_edit_check(&check));
+                print!(
+                    "{}",
+                    code_kb_core::formatters::format_verification_report(&report)
+                );
             } else {
                 print!(
                     "{}",
-                    code_kb_core::formatters::format_edit_check_page(
-                        &check,
+                    code_kb_core::formatters::format_verification_report_page(
+                        &report,
                         args.offset,
                         page_limit,
                     )
                 );
             }
-            if args.fail_on_proven && check.changes.iter().any(|change| !change.proven.is_empty()) {
+            if args.fail_on_proven
+                && report
+                    .check
+                    .changes
+                    .iter()
+                    .any(|change| !change.proven.is_empty())
+            {
                 return Ok(ExitCode::from(3));
             }
         }

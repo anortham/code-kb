@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use crate::edit_check::{BaseSource, EditCheck, EditSite, ShapeChange};
+use crate::edit_check::{
+    BaseSource, EditCheck, EditSite, Finding, FindingKind, RevisionSide, ShapeChange,
+    VerificationReport,
+};
 use crate::models::{
     AccessCounts, BlastRadiusResult, CallersReportSites, CallingTest, ConstructionSite,
     ContextCallers, ContextSlice, ImpactedSymbol, LabeledSite, OpenEnd, OverrideRow,
@@ -3125,6 +3128,237 @@ pub fn format_edit_check_page(check: &EditCheck, offset: usize, limit: usize) ->
         "Not checked: calls inside macro arguments, callback invocation contracts. Indexed callable values are advisory dependencies.\n",
     );
     out
+}
+
+/// Formats the full post-edit answer with bounded advisory findings.
+pub fn format_verification_report(report: &VerificationReport) -> String {
+    let mut out = format_edit_check(&report.check);
+    push_empty_shape_guidance(&mut out, report, 0, DEFAULT_VERIFICATION_FINDINGS);
+    push_verification_findings(&mut out, &report.findings, 0, DEFAULT_VERIFICATION_FINDINGS);
+    out
+}
+
+/// Formats one page of legacy shape rows and verification findings.
+pub fn format_verification_report_page(
+    report: &VerificationReport,
+    offset: usize,
+    limit: usize,
+) -> String {
+    if let Some(error) = invalid_page_window(offset, limit) {
+        return error;
+    }
+    if limit == 0 {
+        return ZERO_LIMIT_NOTICE.to_string();
+    }
+    let mut out = format_edit_check_page(&report.check, offset, limit);
+    push_empty_shape_guidance(&mut out, report, offset, limit);
+    push_verification_findings(&mut out, &report.findings, offset, limit);
+    out
+}
+
+const DEFAULT_VERIFICATION_FINDINGS: usize = 3;
+const VERIFICATION_EVIDENCE_LISTED: usize = 4;
+const VERIFICATION_TESTS_LISTED: usize = 3;
+
+fn push_empty_shape_guidance(
+    out: &mut String,
+    report: &VerificationReport,
+    offset: usize,
+    limit: usize,
+) {
+    if !report.check.changes.is_empty() {
+        return;
+    }
+    if !report.check.tests_incomplete.is_empty() {
+        let (start, end) = page_bounds(report.findings.len(), offset, limit);
+        let visible: HashSet<&str> = report.findings[start..end]
+            .iter()
+            .map(|finding| finding.subject.as_str())
+            .collect();
+        let hidden: Vec<&str> = report
+            .findings
+            .iter()
+            .filter(|finding| !visible.contains(finding.subject.as_str()))
+            .map(|finding| finding.subject.as_str())
+            .collect();
+        let reasons: Vec<&str> = report
+            .check
+            .tests_incomplete
+            .iter()
+            .map(String::as_str)
+            .filter(|reason| !hidden.iter().any(|subject| reason.contains(subject)))
+            .collect();
+        if reasons.is_empty() && !hidden.is_empty() {
+            out.push_str("Test coverage may be incomplete for findings outside this page. ");
+        } else {
+            out.push_str(&format!(
+                "Test coverage may be incomplete: {}. ",
+                on_one_line(&reasons.join("; "))
+            ));
+        }
+        match &report.check.broader_test_command {
+            Some(command) => out.push_str(&format!(
+                "Broader test command: `{}`\n",
+                on_one_line(command)
+            )),
+            None => out.push_str("Run the full test suite.\n"),
+        }
+    }
+    if report.findings.is_empty() && report.check.cuts.is_empty() {
+        if report.check.files_changed == 0 {
+            out.push_str("Scope checked: no changed files were found.\n");
+        } else {
+            out.push_str(&format!(
+                "Scope checked: {} changed files with available indexed symbol and marker facts; no verification findings were identified.\n",
+                report.check.files_changed
+            ));
+        }
+    }
+}
+
+fn push_verification_findings(out: &mut String, findings: &[Finding], offset: usize, limit: usize) {
+    if findings.is_empty() {
+        return;
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("\nVerification findings ({}):\n", findings.len()));
+    let (start, end) = page_bounds(findings.len(), offset, limit);
+    if start > 0 || end < findings.len() {
+        page_caption(out, findings.len(), start, end, offset);
+    }
+    for finding in &findings[start..end] {
+        push_verification_finding(out, finding);
+    }
+    if end < findings.len() {
+        out.push_str(&format!(
+            "  {} more {}; page from offset {end} to continue.\n",
+            findings.len() - end,
+            plural(findings.len() - end, "finding")
+        ));
+    }
+}
+
+fn push_verification_finding(out: &mut String, finding: &Finding) {
+    let before = finding
+        .before
+        .as_deref()
+        .map(|value| format!("`{}`", on_one_line(value)))
+        .unwrap_or_else(|| "none".to_string());
+    let after = finding
+        .after
+        .as_deref()
+        .map(|value| format!("`{}`", on_one_line(value)))
+        .unwrap_or_else(|| "none".to_string());
+    let path = on_one_line(&finding.path);
+    let transition = if finding.before.is_none() && finding.after.is_none() {
+        String::new()
+    } else {
+        format!(": {before} → {after}")
+    };
+    out.push_str(&format!(
+        "  {} `{}` [{path}:{}; {}]{transition}\n",
+        finding_kind_name(&finding.kind),
+        on_one_line(&finding.subject),
+        finding.line,
+        revision_side_name(&finding.side),
+    ));
+
+    let evidence_shown = finding.evidence.len().min(VERIFICATION_EVIDENCE_LISTED);
+    for (index, evidence) in finding.evidence[..evidence_shown].iter().enumerate() {
+        let reason = if evidence.reason.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", on_one_line(&evidence.reason))
+        };
+        out.push_str(&format!(
+            "{}{}:{} ({}){reason}\n",
+            if index == 0 {
+                "    Evidence: "
+            } else {
+                "      "
+            },
+            on_one_line(&evidence.path),
+            evidence.line,
+            revision_side_name(&evidence.side),
+        ));
+    }
+    if evidence_shown < finding.evidence.len() {
+        out.push_str(&format!(
+            "    … {} more evidence items\n",
+            finding.evidence.len() - evidence_shown
+        ));
+    }
+
+    let tests_shown = finding.tests.len().min(VERIFICATION_TESTS_LISTED);
+    if tests_shown > 0 {
+        out.push_str("    Tests to run (not run by this check):\n");
+    } else {
+        let evidence_scope = if finding.coverage.is_empty() {
+            "available"
+        } else {
+            "available, possibly incomplete"
+        };
+        out.push_str(&format!(
+            "    Tests to run: none linked by the {evidence_scope} evidence; no test was run.\n"
+        ));
+    }
+    for test in &finding.tests[..tests_shown] {
+        let reason = test
+            .reason
+            .as_deref()
+            .map(|reason| format!(" ({})", on_one_line(reason)))
+            .unwrap_or_default();
+        let command = test
+            .command
+            .as_deref()
+            .map(|command| format!(" — {}", on_one_line(command)))
+            .unwrap_or_else(|| " — no individual run command is known".to_string());
+        out.push_str(&format!(
+            "      `{}` [{}:{}]{reason}{command}\n",
+            on_one_line(&test.name),
+            on_one_line(&test.path),
+            test.line,
+        ));
+    }
+    if tests_shown < finding.tests.len() {
+        out.push_str(&format!(
+            "    … {} more tests\n",
+            finding.tests.len() - tests_shown
+        ));
+    }
+
+    let coverage_shown = finding.coverage.len().min(VERIFICATION_EVIDENCE_LISTED);
+    if coverage_shown > 0 {
+        let coverage = finding.coverage[..coverage_shown]
+            .iter()
+            .map(|row| on_one_line(row))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let more = finding.coverage.len() - coverage_shown;
+        let folded = if more == 0 {
+            String::new()
+        } else {
+            format!("; {more} more coverage limits")
+        };
+        out.push_str(&format!("    Coverage limits: {coverage}{folded}\n"));
+    }
+}
+
+fn finding_kind_name(kind: &FindingKind) -> &'static str {
+    match kind {
+        FindingKind::MarkerRemoved => "marker_removed",
+        FindingKind::MissingConvention => "missing_convention",
+        FindingKind::RegistrationRemoved => "registration_removed",
+    }
+}
+
+fn revision_side_name(side: &RevisionSide) -> &'static str {
+    match side {
+        RevisionSide::Base => "base",
+        RevisionSide::Current => "current",
+    }
 }
 
 /// A test that has no run command, as `` `name` [path:line] ``.

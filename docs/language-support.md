@@ -470,3 +470,12 @@ A Go composite-literal result call such as `(&Handler{}).Handle()` can also lack
 The final Linux gate at `5f998c4` passes all 42 language IDs and 1,889 workspace tests. Receiver/impact regression fixtures include plain→typed→plain transitions across graph depths. Shape probes preserve legacy qualified/import matching; malformed or uncertain facts retain full proof. Related-type owner queries reuse one local statement within the bounded context operation. The pilot report records query costs separately from the original agent outcomes and records Windows verification.
 
 The Windows NTFS gate at `f355247` also passes all 42 language IDs and 1,865 Rust tests. Platform counts and declared plugin skips are retained in the verification record. These fixture results establish tested cases, not complete grammar or agent-task performance for every language.
+
+
+## Advisory checks
+
+The [pinned inventory](../evals/change-verification/coverage.json) distinguishes available syntax facts from checks exercised through code-kb. The shared marker comparison accepts every language that supplies `symbol_annotations`. Julie 3.14.0 declares annotation support for 29 of the 42 language IDs. Missing facts leave coverage unknown. A language without a marker row for this declaration cannot produce a marker comparison.
+
+The same-owner convention rule applies across languages. For an isolated marker, `contract_marker` in `edit_check/findings.rs` additionally recognizes selected .NET component, test, authorization, serialization, injection and purity attributes, Python descriptors, fixtures and access decorators, JVM test and binding annotations, JavaScript-family component markers, Rust test, representation, serialization and return-use attributes, and Go field tags. A recognized key describes syntax only. Its package of origin and runtime effect can still be unknown. Comparisons ignore arbitrary argument changes and distinguish annotation carriers, such as Rust `derive(Debug)` and a bare `Debug`.
+
+These are explicit diff checks. Missing Razor bindings or a test reached only through framework dispatch remain gaps. A suggested test with name-only evidence is labeled accordingly.
