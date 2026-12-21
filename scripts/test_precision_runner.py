@@ -88,6 +88,17 @@ class PrecisionRunnerTests(unittest.TestCase):
             runner.intended_ids(
                 "node --test-name-pattern case tests/a.test.js", case, inventory
             )
+        literal = [
+            observation(".::tests/a.test.js::suite::before & after", "before & after")
+        ]
+        self.assertEqual(
+            runner.intended_ids(
+                'node --test-name-pattern "^before & after$" tests/a.test.js',
+                case,
+                literal,
+            ),
+            [".::tests/a.test.js::suite::before & after"],
+        )
 
     def test_rejects_shell_and_unsupported_commands(self):
         case = {"runner": "pytest"}

@@ -363,10 +363,29 @@ def _anchored_pattern(pattern: str) -> bool:
     body = pattern[1:-1]
     if not body:
         return False
-    if re.search(r"(?:\*|\+|\?){2,}|\[[^\]]*|\([^)]*|\|", body):
-        return False
-    allowed = re.compile(r"(?:\\[\\^$.*+?()\[\]{}|]|\.[*]|[\w .%#:/-])+\Z", re.UNICODE)
-    return bool(allowed.fullmatch(body))
+    at = 0
+    while at < len(body):
+        if body.startswith(".*", at):
+            at += 2
+        elif body.startswith("%%?", at):
+            at += 3
+        elif body[at] == "\\":
+            if at + 1 >= len(body):
+                return False
+            escaped = body[at + 1]
+            if escaped in "\\^$.*+?()[]{}|" or escaped in "nrt":
+                at += 2
+            elif escaped == "x" and re.match(r"[0-9a-fA-F]{2}", body[at + 2 : at + 4]):
+                at += 4
+            elif escaped == "u" and re.match(r"[0-9a-fA-F]{4}", body[at + 2 : at + 6]):
+                at += 6
+            else:
+                return False
+        elif body[at] in "^$*+?()[]{}|.":
+            return False
+        else:
+            at += 1
+    return True
 
 
 def _instrumented_argv(
