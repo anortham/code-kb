@@ -1,0 +1,1173 @@
+{
+  "annotation_consumer": {
+    "addition_by_language": [
+      {
+        "language": "c",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Fourth"
+      },
+      {
+        "language": "cpp",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.fourth"
+      },
+      {
+        "language": "csharp",
+        "reason": "The observed marker is an HTTP route annotation and is covered by the registration probe.",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "dart",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.fourth"
+      },
+      {
+        "language": "elixir",
+        "source_kind": "julie_fixture",
+        "status": "passed",
+        "subject": "Shop.Store.export"
+      },
+      {
+        "comparable_peers": 6,
+        "language": "erlang",
+        "marked_peers": 5,
+        "reason": "The existing comparable group is not unanimous; it cannot justify a missing-marker finding.",
+        "status": "not_applicable_no_unanimous_peers"
+      },
+      {
+        "language": "fsharp",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.Fourth"
+      },
+      {
+        "comparable_peers": 9,
+        "language": "gdscript",
+        "marked_peers": 3,
+        "reason": "The existing comparable group is not unanimous; it cannot justify a missing-marker finding.",
+        "status": "not_applicable_no_unanimous_peers"
+      },
+      {
+        "language": "go",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.Fourth"
+      },
+      {
+        "language": "html",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Registry.fourth"
+      },
+      {
+        "comparable_peers": 5,
+        "language": "java",
+        "marked_peers": 3,
+        "reason": "The existing comparable group is not unanimous; it cannot justify a missing-marker finding.",
+        "status": "not_applicable_no_unanimous_peers"
+      },
+      {
+        "language": "javascript",
+        "reason": "The observed marker is an HTTP route annotation and is covered by the registration probe.",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "jsx",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Fourth"
+      },
+      {
+        "language": "kotlin",
+        "reason": "The observed marker is an HTTP route annotation and is covered by the registration probe.",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "lua",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Fourth"
+      },
+      {
+        "language": "php",
+        "reason": "The observed marker is an HTTP route annotation and is covered by the registration probe.",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "comparable_peers": 9,
+        "language": "powershell",
+        "marked_peers": 3,
+        "reason": "The existing comparable group is not unanimous; it cannot justify a missing-marker finding.",
+        "status": "not_applicable_no_unanimous_peers"
+      },
+      {
+        "language": "python",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.fourth"
+      },
+      {
+        "language": "qml",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "source.fourth"
+      },
+      {
+        "language": "razor",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.Fourth"
+      },
+      {
+        "language": "ruby",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.fourth"
+      },
+      {
+        "comparable_peers": 5,
+        "language": "rust",
+        "marked_peers": 4,
+        "reason": "The existing comparable group is not unanimous; it cannot justify a missing-marker finding.",
+        "status": "not_applicable_no_unanimous_peers"
+      },
+      {
+        "language": "scala",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.fourth"
+      },
+      {
+        "language": "swift",
+        "source_kind": "consumer_fixture",
+        "status": "passed",
+        "subject": "Worker.plainCase"
+      },
+      {
+        "language": "tsx",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Fourth"
+      },
+      {
+        "language": "typescript",
+        "reason": "The observed marker is an HTTP route annotation and is covered by the registration probe.",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "vbnet",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "Worker.Fourth"
+      },
+      {
+        "addition_cuts": [
+          "Skipped ambiguous marker owners or overloads in annotation-probes/vue/source.vue."
+        ],
+        "language": "vue",
+        "marked_control_cuts": [
+          "Skipped ambiguous marker owners or overloads in annotation-probes/vue/source.vue."
+        ],
+        "source_kind": "local_probe",
+        "status": "failed",
+        "subject": "WorkerProbes.Fourth"
+      },
+      {
+        "language": "zig",
+        "source_kind": "local_probe",
+        "status": "passed",
+        "subject": "fourth"
+      }
+    ],
+    "addition_counts": {
+      "failed": 1,
+      "held_for_registration_probe": 5,
+      "not_applicable_no_unanimous_peers": 5,
+      "passed": 18
+    },
+    "candidate_sha256": "f92f6fbbc78b84700fbd62db4e410912807c987d30ddfa4cf545a53895521183",
+    "failed_checks": 2,
+    "marker_loss_by_language": [
+      {
+        "language": "c",
+        "path": "annotation-probes/c/source.c",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "First"
+      },
+      {
+        "language": "cpp",
+        "path": "annotation-probes/cpp/source.cpp",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "csharp",
+        "path": "csharp/aspnet_attribute_routes/source.cs",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "dart",
+        "path": "annotation-probes/dart/source.dart",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "elixir",
+        "path": "elixir/call_initializers/source.ex",
+        "source_kind": "julie_fixture",
+        "status": "expected_marker_removed",
+        "subject": "Shop.Store.new"
+      },
+      {
+        "language": "erlang",
+        "path": "erlang/return_types/source.erl",
+        "source_kind": "julie_fixture",
+        "status": "expected_marker_removed",
+        "subject": "factory.make"
+      },
+      {
+        "language": "fsharp",
+        "path": "annotation-probes/fsharp/source.fs",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.First"
+      },
+      {
+        "language": "gdscript",
+        "path": "gdscript/godot/source.gd",
+        "source_kind": "julie_fixture",
+        "status": "expected_silence"
+      },
+      {
+        "language": "go",
+        "path": "annotation-probes/go/source.go",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.First"
+      },
+      {
+        "language": "html",
+        "path": "annotation-probes/html/source.html",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Registry.first"
+      },
+      {
+        "language": "java",
+        "path": "java/backend_http_boundaries/source.java",
+        "source_kind": "julie_fixture",
+        "status": "expected_silence"
+      },
+      {
+        "language": "javascript",
+        "path": "javascript/nestjs_routes/source.js",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "jsx",
+        "path": "annotation-probes/jsx/source.jsx",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "First"
+      },
+      {
+        "language": "kotlin",
+        "path": "kotlin/spring_routes/source.kt",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "lua",
+        "path": "annotation-probes/lua/source.lua",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "First"
+      },
+      {
+        "language": "php",
+        "path": "php/symfony_routes/source.php",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "powershell",
+        "path": "powershell/basic/source.ps1",
+        "source_kind": "julie_fixture",
+        "status": "expected_silence"
+      },
+      {
+        "language": "python",
+        "path": "annotation-probes/python/source.py",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "qml",
+        "path": "annotation-probes/qml/source.qml",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "source.first"
+      },
+      {
+        "language": "razor",
+        "path": "annotation-probes/razor/source.razor",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.First"
+      },
+      {
+        "language": "ruby",
+        "path": "annotation-probes/ruby/spec/source_spec.rb",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "rust",
+        "path": "rust/test_roles/source.rs",
+        "source_kind": "julie_fixture",
+        "status": "expected_marker_removed",
+        "subject": "test_support"
+      },
+      {
+        "language": "scala",
+        "path": "annotation-probes/scala/source.scala",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "swift",
+        "path": "swift/source.swift",
+        "source_kind": "consumer_fixture",
+        "status": "expected_marker_removed",
+        "subject": "Worker.first"
+      },
+      {
+        "language": "tsx",
+        "path": "annotation-probes/tsx/source.tsx",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "First"
+      },
+      {
+        "language": "typescript",
+        "path": "typescript/nestjs_routes/source.ts",
+        "status": "held_for_registration_probe"
+      },
+      {
+        "language": "vbnet",
+        "path": "annotation-probes/vbnet/source.vb",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "Worker.First"
+      },
+      {
+        "language": "vue",
+        "loss_cuts": [
+          "Skipped ambiguous marker owners or overloads in annotation-probes/vue/source.vue."
+        ],
+        "path": "annotation-probes/vue/source.vue",
+        "source_kind": "local_probe",
+        "status": "failed",
+        "subject": "WorkerProbes.First"
+      },
+      {
+        "language": "zig",
+        "path": "annotation-probes/zig/source.zig",
+        "source_kind": "local_probe",
+        "status": "expected_marker_removed",
+        "subject": "first"
+      }
+    ],
+    "marker_loss_counts": {
+      "expected_marker_removed": 20,
+      "expected_silence": 3,
+      "failed": 1,
+      "held_for_registration_probe": 5
+    },
+    "passed_checks": 41
+  },
+  "candidate": {
+    "code_kb_commit": "75801cefb4a6eb1a9260691b70a929a340def598",
+    "sha256": "f92f6fbbc78b84700fbd62db4e410912807c987d30ddfa4cf545a53895521183"
+  },
+  "coverage_artifact_sha256": "f53b6d9abba164feeb4f126b01c29ef222987ac942e638811a7646d8b1b03c3f",
+  "pinned_extractor_version": "3.14.0",
+  "registration_consumer": {
+    "candidate_sha256": "f92f6fbbc78b84700fbd62db4e410912807c987d30ddfa4cf545a53895521183",
+    "direct_by_language": {
+      "csharp": {
+        "detected": 1,
+        "unknown": 1
+      },
+      "dart": {
+        "unknown": 1
+      },
+      "elixir": {
+        "unknown": 1
+      },
+      "fsharp": {
+        "unknown": 3
+      },
+      "go": {
+        "detected": 3,
+        "unknown": 3
+      },
+      "java": {
+        "detected": 2
+      },
+      "javascript": {
+        "detected": 3,
+        "unknown": 2
+      },
+      "json": {
+        "inventory_only_documentation": 1
+      },
+      "jsx": {
+        "detected": 2
+      },
+      "kotlin": {
+        "detected": 2,
+        "unknown": 1
+      },
+      "lua": {
+        "unknown": 1
+      },
+      "php": {
+        "detected": 1,
+        "unknown": 1
+      },
+      "python": {
+        "unknown": 2
+      },
+      "r": {
+        "unknown": 1
+      },
+      "razor": {
+        "detected": 1
+      },
+      "ruby": {
+        "detected": 1,
+        "unknown": 1
+      },
+      "rust": {
+        "detected": 1,
+        "unknown": 4
+      },
+      "scala": {
+        "detected": 2
+      },
+      "swift": {
+        "detected": 1
+      },
+      "tsx": {
+        "detected": 2
+      },
+      "typescript": {
+        "detected": 1,
+        "unknown": 4
+      },
+      "vbnet": {
+        "unknown": 2
+      },
+      "yaml": {
+        "inventory_only_documentation": 1
+      },
+      "zig": {
+        "detected": 1
+      }
+    },
+    "direct_language_pattern_pairs": 54,
+    "direct_languages": [
+      "csharp",
+      "dart",
+      "elixir",
+      "fsharp",
+      "go",
+      "java",
+      "javascript",
+      "json",
+      "jsx",
+      "kotlin",
+      "lua",
+      "php",
+      "python",
+      "r",
+      "razor",
+      "ruby",
+      "rust",
+      "scala",
+      "swift",
+      "tsx",
+      "typescript",
+      "vbnet",
+      "yaml",
+      "zig"
+    ],
+    "direct_pattern_count": 38,
+    "direct_runtime_pairs": 52,
+    "direct_runtime_status_counts": {
+      "detected": 24,
+      "unknown": 28
+    },
+    "direct_status_counts": {
+      "detected": 24,
+      "inventory_only_documentation": 2,
+      "unknown": 28
+    },
+    "other_registration_pattern_count": 39,
+    "other_runtime_pattern_ids": [
+      "aspnet.conventional_route.v1",
+      "cowboy.route.v1",
+      "django.url_pattern.v1",
+      "drf.router_registration.v1",
+      "drf.viewset_action.v1",
+      "laravel.resource_route.v1",
+      "nextjs.route_handler.v1",
+      "nuxt.server_route.v1",
+      "phoenix.resource_route.v1",
+      "rails.resource_route.v1",
+      "razor.page_directive.v1",
+      "sinatra.filter.v1",
+      "xml.servlet_route.v1"
+    ],
+    "other_server_candidate_pairs": 16,
+    "other_status_counts": {
+      "inventory_only_filter_not_endpoint": 1,
+      "not_detected": 3,
+      "unknown": 12
+    },
+    "other_unprobed_by_class": {
+      "application_route_definition": [
+        "angular.route_definition.v1",
+        "go_router.route_definition.v1",
+        "nextjs.file_route.v1",
+        "nuxt.file_route.v1",
+        "react.route_definition.v1",
+        "vue.route_definition.v1"
+      ],
+      "outbound_http_request_not_registration": [
+        "http.client_request.v1"
+      ],
+      "route_reference_not_registration": [
+        "go_router.route_reference.v1",
+        "nextjs.route_reference.v1",
+        "nuxt.route_reference.v1",
+        "razor.route_reference.v1",
+        "react.route_reference.v1",
+        "vue.route_reference.v1"
+      ],
+      "server_route_mount_or_group": [
+        "actix.mount.v1",
+        "aspnet.minimal_api.route_group.v1",
+        "axum.nest.v1",
+        "chi.mount.v1",
+        "django.url_include.v1",
+        "express.router_mount.v1",
+        "fastapi.include_router.v1",
+        "flask.blueprint_registration.v1",
+        "laravel.route_prefix.v1",
+        "phoenix.forward.v1",
+        "rails.mount.v1",
+        "rocket.mount.v1"
+      ],
+      "web_form_submission_not_handler_registration": [
+        "html.form.v1"
+      ]
+    },
+    "pattern_language_results": [
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "rust",
+        "path": "rust/actix_attribute_routes/source.rs",
+        "pattern_id": "actix.attribute_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "rust",
+        "path": "rust/actix_resources/source.rs",
+        "pattern_id": "actix.resource_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "rust",
+        "pattern_id": "actix.scope_route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "scala",
+        "pattern_id": "akka_http.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "csharp",
+        "pattern_id": "aspnet.attribute_route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "fsharp",
+        "path": "fsharp/web_routes/source.fs",
+        "pattern_id": "aspnet.attribute_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "vbnet",
+        "path": "vbnet/framework_and_scopes/source.vb",
+        "pattern_id": "aspnet.attribute_route.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "csharp",
+        "path": "csharp/agent_usefulness/source.cs",
+        "pattern_id": "aspnet.minimal_api.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "fsharp",
+        "path": "fsharp/web_routes/source.fs",
+        "pattern_id": "aspnet.minimal_api.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "finding_count": 2,
+        "language": "razor",
+        "pattern_id": "aspnet.minimal_api.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "vbnet",
+        "path": "vbnet/framework_and_scopes/source.vb",
+        "pattern_id": "aspnet.minimal_api.route.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "rust",
+        "path": "rust/axum_parameter_context/source.rs",
+        "pattern_id": "axum.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "pattern_id": "chi.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "path": "go/backend_http_boundaries/source.go",
+        "pattern_id": "echo.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "javascript",
+        "pattern_id": "express.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "jsx",
+        "pattern_id": "express.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "tsx",
+        "pattern_id": "express.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "typescript",
+        "path": "typescript/backend_http_boundaries/source.ts",
+        "pattern_id": "express.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "python",
+        "path": "python/backend_http_boundaries/source.py",
+        "pattern_id": "fastapi.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "finding_count": 2,
+        "language": "javascript",
+        "pattern_id": "fastify.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "finding_count": 2,
+        "language": "jsx",
+        "pattern_id": "fastify.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "finding_count": 2,
+        "language": "tsx",
+        "pattern_id": "fastify.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "typescript",
+        "path": "typescript/backend_http_boundaries/source.ts",
+        "pattern_id": "fastify.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "pattern_id": "fiber.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "python",
+        "path": "python/backend_http_boundaries/source.py",
+        "pattern_id": "flask.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "path": "go/backend_http_boundaries/source.go",
+        "pattern_id": "gin.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "fsharp",
+        "path": "fsharp/web_routes/source.fs",
+        "pattern_id": "giraffe.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "path": "go/backend_http_boundaries/source.go",
+        "pattern_id": "go.net_http.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "go",
+        "pattern_id": "gorilla_mux.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "javascript",
+        "path": "javascript/language_gaps/source.js",
+        "pattern_id": "hapi.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "typescript",
+        "path": "typescript/backend_http_boundaries/source.ts",
+        "pattern_id": "hapi.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "scala",
+        "pattern_id": "http4s.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "zig",
+        "pattern_id": "httpz.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "java",
+        "pattern_id": "jaxrs.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "javascript",
+        "path": "javascript/language_gaps/source.js",
+        "pattern_id": "koa.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "typescript",
+        "path": "typescript/backend_http_boundaries/source.ts",
+        "pattern_id": "koa.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "kotlin",
+        "path": "kotlin/ktor_routes/source.kt",
+        "pattern_id": "ktor.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "lua",
+        "path": "lua/frameworks/source.lua",
+        "pattern_id": "lapis.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "php",
+        "path": "php/laravel_routes/source.php",
+        "pattern_id": "laravel.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "javascript",
+        "pattern_id": "nestjs.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "typescript",
+        "pattern_id": "nestjs.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "api_documentation_route",
+        "language": "json",
+        "pattern_id": "openapi.route.v1",
+        "status": "inventory_only_documentation"
+      },
+      {
+        "class": "api_documentation_route",
+        "language": "yaml",
+        "pattern_id": "openapi.route.v1",
+        "status": "inventory_only_documentation"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "elixir",
+        "path": "elixir/phoenix_routes/source.ex",
+        "pattern_id": "phoenix.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "r",
+        "path": "r/frameworks/source.R",
+        "pattern_id": "plumber.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "ruby",
+        "path": "ruby/backend_http_boundaries/source.rb",
+        "pattern_id": "rails.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "rust",
+        "path": "rust/rocket_routes/source.rs",
+        "pattern_id": "rocket.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "dart",
+        "path": "dart/frameworks/source.dart",
+        "pattern_id": "shelf_router.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "ruby",
+        "pattern_id": "sinatra.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "kotlin",
+        "pattern_id": "spring.functional_route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "java",
+        "pattern_id": "spring.request_mapping.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "kotlin",
+        "pattern_id": "spring.request_mapping.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "php",
+        "pattern_id": "symfony.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "http_route_declares_verb_and_template",
+        "language": "swift",
+        "pattern_id": "vapor.route.v1",
+        "reset_pass": true,
+        "status": "detected"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "csharp",
+        "path": "csharp/language_idioms/source.cs",
+        "pattern_id": "aspnet.conventional_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "vbnet",
+        "path": "vbnet/framework_and_scopes/source.vb",
+        "pattern_id": "aspnet.conventional_route.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "erlang",
+        "path": "erlang/web_boundary/source.erl",
+        "pattern_id": "cowboy.route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "python",
+        "path": "python/backend_http_boundaries/source.py",
+        "pattern_id": "django.url_pattern.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "python",
+        "path": "python/drf_and_clients/urls.py",
+        "pattern_id": "drf.router_registration.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "python",
+        "path": "python/drf_and_clients/urls.py",
+        "pattern_id": "drf.viewset_action.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "php",
+        "path": "php/laravel_routes/source.php",
+        "pattern_id": "laravel.resource_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "javascript",
+        "path": "javascript/nextjs_route_handler/app/api/messages/route.js",
+        "pattern_id": "nextjs.route_handler.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "typescript",
+        "path": "typescript/nextjs_route_handler/app/api/users/[id]/route.ts",
+        "pattern_id": "nextjs.route_handler.v1",
+        "reason_category": "parse_or_diff_incomplete",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "javascript",
+        "path": "javascript/nuxt_server_route/server/api/messages.post.js",
+        "pattern_id": "nuxt.server_route.v1",
+        "reason_category": "computed_or_unresolved_path",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "typescript",
+        "path": "typescript/nuxt_server_route/server/api/users/[id].get.ts",
+        "pattern_id": "nuxt.server_route.v1",
+        "reason_category": "no_finding_or_coverage_cut",
+        "reset_pass": true,
+        "status": "not_detected"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "elixir",
+        "path": "elixir/phoenix_routes/source.ex",
+        "pattern_id": "phoenix.resource_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_resource_or_conventional_registration",
+        "language": "ruby",
+        "path": "ruby/backend_http_boundaries/source.rb",
+        "pattern_id": "rails.resource_route.v1",
+        "reason_category": "scope_unresolved",
+        "reset_pass": true,
+        "status": "unknown"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "razor",
+        "path": "razor/basic/source.razor",
+        "pattern_id": "razor.page_directive.v1",
+        "reason_category": "no_finding_or_coverage_cut",
+        "reset_pass": true,
+        "status": "not_detected"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "ruby",
+        "pattern_id": "sinatra.filter.v1",
+        "status": "inventory_only_filter_not_endpoint"
+      },
+      {
+        "class": "server_route_without_verb_template_pair",
+        "language": "xml",
+        "path": "xml/webxml/WEB-INF/web.xml",
+        "pattern_id": "xml.servlet_route.v1",
+        "reason_category": "no_finding_or_coverage_cut",
+        "reset_pass": true,
+        "status": "not_detected"
+      }
+    ],
+    "reset_failures": [],
+    "unprobed_class_reasons": {
+      "application_route_definition": "Application navigation definitions are not HTTP server handlers.",
+      "outbound_http_request_not_registration": "An outbound client request does not establish a server endpoint.",
+      "route_reference_not_registration": "A route reference names or links a route but does not register a handler.",
+      "server_route_mount_or_group": "Mount and group facts compose scope; child route facts carry effective paths.",
+      "web_form_submission_not_handler_registration": "A browser form submission does not register a server handler."
+    }
+  },
+  "schema_version": 1
+}

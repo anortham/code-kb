@@ -3,7 +3,7 @@ id: catch-missed-changes-in-agent-edits
 title: Catch missed changes in agent edits
 status: active
 created: 2026-12-21T20:46:44.697Z
-updated: 2026-12-21T20:46:44.697Z
+updated: 2026-12-21T22:26:00.584Z
 tags:
   - project-direction
   - change-verification
@@ -12,16 +12,12 @@ tags:
 
 ## Product direction
 
-The owner endorsed a pivot toward change verification and asked for a plan on 2026-12-21. The question for an editing agent is what it missed, which consumer depends on the change and which test would check it. Keep all seven navigation and verification tools, CLI parity, absolute project_root, bounded SQLite reads, Windows and all pinned languages.
+Editing agents should be able to ask what changed, which consumer depends on it and which test verifies that concern. Keep Goldfish responsible for intent, Razorback for workflow and code-kb for indexed worktree evidence. Preserve all seven tools, bounded SQLite queries, CLI parity, worktree isolation, proven-only Stop, Windows and all pinned languages.
 
-## Proposed first milestone
+## Milestone 1 result
 
-See docs/plans/2026-12-21-change-verification.md and docs/plans/2026-12-21-verification-evaluation.md. First prove explicit check_edit findings on the current Julie 3.14.0 pin. Test lost annotations, new-member conventions and removed route registrations against real broken and valid changes. Preserve proven-only Stop policy and CLI exit behavior. Test optional navigation and nonblocking automatic delivery in isolated profiles before choosing defaults. Julie owns syntax facts. Keep ownership proof in code-kb and Goldfish and Razorback independent.
+The owner requested V0–V2. Implemented the explicit check on feat/change-verification. See docs/plans/2026-12-21-change-verification.md and evals/change-verification/results.md. The frozen candidate 75801ce failed its promotion rule. It caught 4/8 marker losses and raised unnecessary alerts on 12/48 valid diffs. Only one additional failing test was named in the first three. Counting the duplicate once does not change the decision. Do not promote the combined candidate. Keep release defaults untouched.
 
-## Decision evidence
+## Next decision
 
-The November trial (hooks disabled) matched native acceptance and used more calls. Its data and the Radzen and Flask examples are for development. Compare fresh agent edits, missed regressions, unnecessary interruptions, repair rounds and end-to-end latency before promotion. Keep incomplete coverage visible.
-
-## Authority
-
-Planning only. The proposed thresholds and rollout are pending review. There is no authorization here to start implementation, dispatch experiments, change installations, push or release. Historical approvals do not carry over.
+Use the spent comparison only for diagnosis. Investigate consumer evidence, intentional migrations and selecting the actual failing test. Any narrower or revised candidate needs new independent tasks, screened for duplicates before freezing. Later milestones, automated delivery and agent trials remain deferred. No change to plugin installs, extractor pin or releases was requested.

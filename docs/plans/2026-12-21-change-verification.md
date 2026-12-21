@@ -1,6 +1,6 @@
 # Make code-kb catch missed changes
 
-**Implementation plan · 21 December 2026 · Milestone 1 requested**
+**Implementation plan · 21 December 2026 · Milestone 1 implemented · Combined candidate rejected**
 
 An agent should be able to edit normally, then learn **what changed, which consumer it may have missed, and which test would check that concern**. A routine edit should cost no extra navigation calls. Keep all seven tools available for investigation.
 
@@ -14,6 +14,10 @@ Start with one small win. Removing `[Parameter]` from `RadzenRating.Stars` compi
 > From the test project, run `dotnet test --filter "FullyQualifiedName~RatingTests.Rating_Renders_CustomStarCount"`.
 
 The evidence establishes a change worth checking. Only the test run establishes a failure. Once Julie provides the binding facts, include `RatingStars.razor:2` as a second, independent reason to check.
+
+## Milestone 1 decision
+
+The [explicit-check replay](../../evals/change-verification/results.md) rejected the combined candidate. The public examples improved, but the locked comparison missed half the marker losses and interrupted too many valid edits. Keep these changes on the development branch. Revisit consumer evidence and test selection before a fresh independent replay. H1 and the agent comparison remain deferred.
 
 ## Roadmap
 
@@ -139,10 +143,10 @@ Paths are relative to code-kb unless prefixed by `J/` for the sibling julie-extr
 
 **Acceptance**
 
-- [ ] Cover an added method lacking `[Pure]`, a conforming sibling, mixed public/private peers, different annotation carriers, an all-new file, no commits, moved code and an untracked partial class. A new file alone cannot establish a historical convention.
-- [ ] Losing POST while keeping GET reports exactly the lost registration, even with unchanged function parameters. Check moved handlers, duplicate registrations, prefix and verb changes, unrelated apps, dynamic templates and malformed files. A declaration loss alone cannot prove an endpoint is gone.
-- [ ] Verify the pinned registry inventory against real extraction. In 3.14.0, 38 patterns across 24 language IDs declare both `verb` and `route_template`. Treat these as candidates and also check other registration forms. Use HTTP client facts only with evidence of the same service. Report missing Flask test-client evidence honestly until V3. Preserve the caller labels.
-- [ ] Run the affected tests, `language_conformance_test` and the explicit-check replay gate. Commit the verified batch with the matrix and limitations.
+- [x] Cover an added method lacking `[Pure]`, a conforming sibling, mixed public/private peers, different annotation carriers, an all-new file, no commits, moved code and an untracked partial class. A new file alone cannot establish a historical convention.
+- [x] Losing POST while keeping GET reports exactly the lost registration, even with unchanged function parameters. Check moved handlers, duplicate registrations, prefix and verb changes, unrelated apps, dynamic templates and malformed files. A declaration loss alone cannot prove an endpoint is gone.
+- [x] Verify the pinned registry inventory against real extraction. In 3.14.0, 38 patterns across 24 language IDs declare both `verb` and `route_template`. Treat these as candidates and also check other registration forms. Use HTTP client facts only with evidence of the same service. Report missing Flask test-client evidence honestly until V3. Preserve the caller labels.
+- [x] Run the affected tests, `language_conformance_test` and the explicit-check replay gate. Commit the verified batch with the matrix and limitations.
 
 ## 2. Deliver findings
 
