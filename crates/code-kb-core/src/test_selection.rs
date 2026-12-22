@@ -1,5 +1,7 @@
 //! Test commands for a working-tree diff, selected from one impact snapshot.
 
+mod subjects;
+
 use crate::{
     Workspace, db, edit_check,
     models::{BlastRadiusResult, CallingTest, ReferenceReport, SiteLabel, Symbol},
@@ -98,7 +100,7 @@ struct Link {
 impl Link {
     fn through(&self, binding: Binding) -> Self {
         Self {
-            relation: if self.hops > 0 {
+            relation: if self.hops > 0 && self.relation == "direct" {
                 "caller"
             } else {
                 self.relation
@@ -115,6 +117,13 @@ impl Link {
             (Binding::Unknown, _) => format!("The link to `{subject}` is unconfirmed"),
             (Binding::NameOnly, _) => format!("Only a name matches `{subject}`"),
             (_, "edited_test") => "The test itself changed".to_string(),
+            (_, "fixture") => format!("Uses the edited fixture `{subject}`"),
+            (_, "owner") => {
+                format!("Uses the declaring type `{subject}`. Member behavior is unverified")
+            }
+            (_, "factory") => {
+                format!("Reaches `{subject}` through setup. Request coverage is unverified")
+            }
             (_, "caller") => format!("Reaches `{subject}` through a caller ({} steps)", self.hops),
             (Binding::Likely, _) => format!("Likely uses `{subject}` directly"),
             _ => format!("Uses `{subject}` directly"),
@@ -149,23 +158,27 @@ pub(crate) struct EvidenceMap {
     pending: VecDeque<(String, Vec<Link>)>,
     checked: HashSet<String>,
     limits: BTreeSet<String>,
+    additional: BTreeSet<(String, usize)>,
+    actual: Diff,
+    removed: Vec<edit_check::Removal>,
 }
 
 impl EvidenceMap {
     pub(crate) fn record_target(
         &mut self,
+        conn: &Connection,
         subject: &Symbol,
-        changes: &Diff,
         report: &ReferenceReport,
     ) {
-        let Some(change) = first_line(changes, subject) else {
+        let Some(change) = self.subject_change(subject) else {
             return;
         };
         self.checked.insert(subject.symbol_id.clone());
+        let relation = self.setup_relation(conn, subject);
         let root = Link {
             change,
             subject: subject.name.clone(),
-            relation: "direct",
+            relation,
             binding: Binding::Proven,
             hops: 0,
         };
@@ -199,6 +212,7 @@ impl EvidenceMap {
                 .or_insert(binding);
         }
         for test in &report.tests {
+            self.remember(&test.path, test.line);
             if self.links.len() >= MAX_RESULT_LIMIT && !self.links.contains_key(&test.symbol_id) {
                 self.limits
                     .insert("Test evidence reached 200 identities.".into());
@@ -236,8 +250,8 @@ impl EvidenceMap {
         ws: &Workspace,
         conn: &Connection,
         depth: usize,
+        budget: &mut Budget,
     ) -> Result<(), QueryError> {
-        let mut budget = Budget::new();
         let mut reporter = ImpactReporter::new(conn, &ws.root);
         while let Some((id, mut paths)) = self.pending.pop_front() {
             paths.retain(|o| o.hops < depth);
@@ -282,6 +296,9 @@ struct Budget {
 }
 
 impl Budget {
+    fn expired(&self) -> bool {
+        self.start.elapsed() >= EXTRA_TIME
+    }
     fn new() -> Self {
         Self {
             start: Instant::now(),
@@ -578,10 +595,10 @@ pub fn select_diff_tests(
     queries::validate_result_page(offset, limit)?;
     let depth = if depth == 0 { 2 } else { depth.min(5) };
     let _snapshot = db::read_snapshot(conn).map_err(QueryError::from)?;
-    let mut changes = edit_check::uncommitted_changes(&workspace.root)?;
-    changes.retain(|p, _| !crate::workspace::is_hard_excluded(p));
+    let diff = edit_check::selection_diff(&workspace.root)?;
+    let changes = diff.touched;
     let mut page = SelectionReport {
-        clean: changes.is_empty(),
+        clean: changes.is_empty() && !diff.incomplete,
         offset,
         limit,
         ..Default::default()
@@ -589,7 +606,15 @@ pub fn select_diff_tests(
     if page.clean {
         return Ok(page);
     }
-    let mut map = EvidenceMap::default();
+    let mut map = EvidenceMap {
+        actual: diff.added,
+        removed: diff.removals,
+        ..Default::default()
+    };
+    if diff.incomplete {
+        map.limits
+            .insert("Some earlier declarations or deleted lines could not be verified.".into());
+    }
     let res = ops::diff_impact(
         workspace,
         conn,
@@ -602,9 +627,41 @@ pub fn select_diff_tests(
     impact_limits(&res, &mut map.limits);
     let valid = verified_edits(workspace, conn, &changes, &mut map.limits)?;
     let places = res.likely_tests.iter().map(|t| (t.path.clone(), t.line));
-    let tests = resolve_locations(workspace, conn, places, &mut map.limits)?;
-    if !tests.is_empty() {
-        map.callers(workspace, conn, depth)?;
+    let mut tests = resolve_locations(workspace, conn, places, &mut map.limits)?;
+    let mut budget = Budget::new();
+    if !tests.is_empty()
+        && let Err(_err) = map.callers(workspace, conn, depth, &mut budget)
+    {
+        map.limits
+            .insert("Additional caller evidence was unavailable.".into());
+    }
+    if map
+        .expand(workspace, conn, &valid, depth, &mut budget)
+        .is_err()
+    {
+        map.limits
+            .insert("Some added subjects could not be checked.".into());
+    }
+    for location in &res.likely_tests {
+        map.additional
+            .remove(&(location.path.clone(), location.line));
+    }
+    if !map.additional.is_empty() {
+        let available = MAX_RESULT_LIMIT.saturating_sub(tests.len());
+        let locations = std::mem::take(&mut map.additional);
+        match resolve_locations(workspace, conn, locations.into_iter(), &mut map.limits) {
+            Ok(extra) => {
+                if extra.len() > available {
+                    map.limits
+                        .insert("Additional tests did not fit within 200 identities.".into());
+                }
+                tests.extend(extra.into_iter().take(available));
+            }
+            Err(_) => {
+                map.limits
+                    .insert("Additional test identities could not be resolved.".into());
+            }
+        }
     }
     let mut identities = HashSet::new();
     let mut commands = HashSet::new();
@@ -624,7 +681,7 @@ pub fn select_diff_tests(
         let mut links = map.links.remove(&test.symbol_id).unwrap_or_default();
         if changes.contains_key(&test.path)
             && let Some(symbol) = queries::get_symbol_by_id(conn, &test.symbol_id)?
-            && let Some(change) = first_line(&changes, &symbol)
+            && let Some(change) = map.subject_change(&symbol)
         {
             links.push(Link {
                 change,
@@ -634,7 +691,16 @@ pub fn select_diff_tests(
                 hops: 0,
             });
         }
-        links.retain(|o| valid.contains(&o.change.path) && o.hops <= depth);
+        links.retain(|o| {
+            o.hops <= depth
+                && (valid.contains(&o.change.path)
+                    || (o.change.side == "head"
+                        && map.removed.iter().any(|h| {
+                            h.old_path == o.change.path
+                                && h.head_line == o.change.line
+                                && valid.contains(&h.path)
+                        })))
+        });
         let row = selected(test, links);
         if let Some(cmd) = &row.command {
             if commands.insert(cmd.clone()) {

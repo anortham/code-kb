@@ -1873,7 +1873,7 @@ fn with_report_tests(
             continue;
         };
         if let Some(map) = &mut evidence {
-            map.record_target(target, changes, &report);
+            map.record_target(conn, target, &report);
         }
         gaps.record(&report);
         if report.counts.proven + report.counts.likely > 0 {

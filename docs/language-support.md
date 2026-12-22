@@ -83,6 +83,37 @@ The operation codes describe fixture assertions:
 - Erlang's exported function name occurs in both the export attribute and declaration. Its refresh changes both declaration-bearing occurrences while leaving the caller's old call in place so edit-check evidence remains meaningful.
 - `gosum` is an intentional no-symbol fixture. Its checksum is changed and rescanned; no symbol, body, or caller is expected.
 
+## Experimental test selection for a diff
+
+`blast-radius --tests-only` and `blast_radius(tests_only=true)` share the
+ordinary impact walk across all 42 languages in the Julie 3.14.0 inventory.
+The selector ranks direct uses, then callers and fixtures, then declaring types
+and setup calls, then edits to tests. It spreads equivalent choices across
+changes. A whole-file match or an untyped receiver can leave a location
+without a command. The [runner rules](reach-sections.md) still apply.
+A count of zero describes the evidence available in this index.
+
+Additional lookups share a limit of five targets and three seconds.
+Current indexed spans can supply missing functions and members. A verified
+deletion can identify a surviving body or a declaration immediately after
+removed annotations. A deleted declaration, a rename without changed lines,
+stale files and ambiguous bindings can leave a gap. Each answer retains
+at most 200 test identities. It lists cuts and broader commands separately.
+
+- Python fixture parameters are scoped to their defining file or the subtree
+  of a `conftest.py`. A potential override leaves the match unresolved.
+- C# metadata enumeration and generic component renders can suggest a use
+  of the declaring type when the namespace and owner agree. A matching
+  Razor code-behind file may share a component name. An unbound Razor
+  namespace, dynamic dispatch and the behavior of a rendered member remain gaps.
+- Flask registration facts and C# mapping calls identify setup. No selection
+  proves coverage of a specific HTTP method, route or application.
+- Other languages use the common symbol and reference evidence where present.
+  Configuration, markup and data edits without callable links can be unsupported.
+  Runner support and actual execution coverage differ. See the
+  [selection fixtures](../crates/code-kb-core/tests/test_selection_test.rs)
+  and [CLI and MCP fixtures](../crates/code-kb-cli/tests/test_selection_test.rs).
+
 ## How test suggestions are ordered
 
 The same ordering applies across languages. File impact puts direct uses before

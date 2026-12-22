@@ -1,7 +1,8 @@
 //! The git subprocess calls of the edit check. Every call names the repository with `-C`, takes no
 //! user git configuration that changes the output format, and never writes to the repository.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -10,6 +11,9 @@ use super::EditCheckError;
 /// New-side line ranges of each changed file, as inclusive `(first, last)` pairs.
 pub(super) type Hunks = HashMap<String, Vec<(usize, usize)>>;
 
+const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SELECTION_HUNKS: usize = 200;
+
 /// A file the diff touches. `base_path` is where the file lived at the base revision, `None` for
 /// a file the base does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +21,23 @@ pub(super) struct ChangedFile {
     pub path: String,
     pub base_path: Option<String>,
     pub untracked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DeletionHunk {
+    pub path: String,
+    pub head_line: usize,
+    pub removed_lines: usize,
+    pub before: usize,
+}
+
+#[derive(Default)]
+pub(super) struct SelectionHunks {
+    pub touched: Hunks,
+    pub added: Hunks,
+    pub deletions: Vec<DeletionHunk>,
+    pub paths_with_hunks: HashSet<String>,
+    pub incomplete: bool,
 }
 
 pub(super) struct Git {
@@ -70,6 +91,50 @@ impl Git {
                 "git {} failed: {}",
                 args.first().copied().unwrap_or_default(),
                 String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    fn stdout_capped(
+        &self,
+        args: &[&str],
+        max_bytes: usize,
+    ) -> Result<(Vec<u8>, bool), EditCheckError> {
+        let mut child = self
+            .command()
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| EditCheckError::Git(format!("could not run git: {error}")))?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(EditCheckError::Git(
+                "git diff had no output stream".to_string(),
+            ));
+        };
+        let mut bytes = Vec::with_capacity(max_bytes.min(64 * 1024));
+        if let Err(error) = stdout.take(max_bytes as u64 + 1).read_to_end(&mut bytes) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(EditCheckError::Git(format!(
+                "could not read git diff output: {error}"
+            )));
+        }
+        if bytes.len() > max_bytes {
+            let _ = child.kill();
+            let _ = child.wait();
+            bytes.truncate(max_bytes);
+            return Ok((bytes, true));
+        }
+        let status = child.wait()?;
+        if status.success() {
+            Ok((bytes, false))
+        } else {
+            Err(EditCheckError::Git(format!(
+                "git {} failed with status {status}",
+                args.first().copied().unwrap_or_default()
             )))
         }
     }
@@ -145,6 +210,41 @@ impl Git {
         self.hunks(base, files, touched_range)
     }
 
+    pub(super) fn selection_hunks(
+        &self,
+        base: &str,
+        files: &[ChangedFile],
+    ) -> Result<SelectionHunks, EditCheckError> {
+        let mut tracked: Vec<&str> = Vec::new();
+        for file in files.iter().filter(|file| !file.untracked) {
+            tracked.push(&file.path);
+            if let Some(old) = file.base_path.as_deref().filter(|old| *old != file.path) {
+                tracked.push(old);
+            }
+        }
+        if tracked.is_empty() {
+            return Ok(SelectionHunks::default());
+        }
+        let mut args = vec![
+            "diff",
+            "-U0",
+            "-M",
+            "--relative",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            "--",
+        ];
+        args.extend(tracked);
+        let (patch, cut) = self.stdout_capped(&args, MAX_DIFF_BYTES)?;
+        let mut spans = parse_selection_hunks(&String::from_utf8_lossy(&patch));
+        spans.incomplete |= cut;
+        Ok(spans)
+    }
+
     fn hunks(
         &self,
         base: &str,
@@ -194,6 +294,42 @@ impl Git {
         let object = format!("{base}:./{path}");
         self.stdout(&["cat-file", "blob", &object]).ok()
     }
+
+    pub(super) fn regular_base_blob(
+        &self,
+        base: &str,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, EditCheckError> {
+        let entries = self.stdout(&["ls-tree", "-z", base, "--", path])?;
+        let Some(entry) = entries
+            .split(|&byte| byte == 0)
+            .find(|entry| !entry.is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
+            return Ok(None);
+        };
+        if &entry[tab + 1..] != path.as_bytes() {
+            return Ok(None);
+        }
+        let Ok(metadata) = std::str::from_utf8(&entry[..tab]) else {
+            return Ok(None);
+        };
+        let mut fields = metadata.split_ascii_whitespace();
+        let Some(mode) = fields.next() else {
+            return Ok(None);
+        };
+        if !matches!(mode, "100644" | "100755") || fields.next() != Some("blob") {
+            return Ok(None);
+        }
+        let Some(object) = fields.next() else {
+            return Ok(None);
+        };
+        let (blob, cut) = self.stdout_capped(&["cat-file", "blob", object], max_bytes)?;
+        Ok((!cut).then_some(blob))
+    }
 }
 
 fn parse_name_status(text: &str) -> Vec<ChangedFile> {
@@ -240,6 +376,14 @@ fn parse_hunks(patch: &str, range: fn(&str) -> Option<(usize, usize)>) -> Hunks 
 }
 
 fn new_path(header: &str) -> Option<String> {
+    parse_diff_path(header, "b/")
+}
+
+fn parse_old_path(header: &str) -> Option<String> {
+    parse_diff_path(header, "a/")
+}
+
+fn parse_diff_path(header: &str, prefix: &str) -> Option<String> {
     let header = header.trim_end_matches('\t');
     if header == "/dev/null" {
         return None;
@@ -249,7 +393,90 @@ fn new_path(header: &str) -> Option<String> {
     } else {
         header.to_string()
     };
-    path.strip_prefix("b/").map(str::to_string)
+    path.strip_prefix(prefix).map(str::to_string)
+}
+
+fn parse_selection_hunks(patch: &str) -> SelectionHunks {
+    let mut spans = SelectionHunks::default();
+    let mut old_path: Option<String> = None;
+    let mut new_path: Option<String> = None;
+    let mut new_path_is_deleted = false;
+    let mut in_header = false;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            in_header = true;
+            old_path = None;
+            new_path = None;
+            new_path_is_deleted = false;
+        } else if in_header && let Some(header) = line.strip_prefix("--- ") {
+            old_path = parse_old_path(header);
+        } else if in_header && let Some(header) = line.strip_prefix("+++ ") {
+            new_path = parse_diff_path(header, "b/");
+            new_path_is_deleted = new_path.is_none();
+        } else if line.starts_with("@@ ") {
+            in_header = false;
+            let Some(path) = new_path.clone().or_else(|| old_path.clone()) else {
+                spans.incomplete = true;
+                continue;
+            };
+            let Some((old_start, old_count, new_start, new_count)) = hunk_ranges(line) else {
+                spans.incomplete = true;
+                continue;
+            };
+            spans.paths_with_hunks.insert(path.clone());
+            if !new_path_is_deleted {
+                if new_count > 0 {
+                    if let Some(range) = side_range(new_start, new_count) {
+                        spans.added.entry(path.clone()).or_default().push(range);
+                        spans.touched.entry(path.clone()).or_default().push(range);
+                    } else {
+                        spans.incomplete = true;
+                    }
+                } else if old_count > 0 {
+                    let line = new_start.max(1);
+                    spans
+                        .touched
+                        .entry(path.clone())
+                        .or_default()
+                        .push((line, line));
+                }
+            }
+            if old_count > 0 && new_count == 0 {
+                if spans.deletions.len() < MAX_SELECTION_HUNKS {
+                    spans.deletions.push(DeletionHunk {
+                        path,
+                        head_line: old_start.max(1),
+                        removed_lines: old_count,
+                        before: new_start,
+                    });
+                } else {
+                    spans.incomplete = true;
+                }
+            }
+        }
+    }
+    spans
+}
+
+fn hunk_ranges(header: &str) -> Option<(usize, usize, usize, usize)> {
+    let old_side = parse_side(header.split_whitespace().nth(1)?, '-')?;
+    let new_side = parse_side(header.split_whitespace().nth(2)?, '+')?;
+    Some((old_side.0, old_side.1, new_side.0, new_side.1))
+}
+
+fn parse_side(side: &str, prefix: char) -> Option<(usize, usize)> {
+    let side = side.strip_prefix(prefix)?;
+    match side.split_once(',') {
+        Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+        None => Some((side.parse().ok()?, 1)),
+    }
+}
+
+fn side_range(start: usize, count: usize) -> Option<(usize, usize)> {
+    if count == 0 {
+        return None;
+    }
+    Some((start, start.checked_add(count - 1)?))
 }
 
 /// The text of a path that git quoted with C escapes (`"a\"b"`, `"caf\303\251"`).

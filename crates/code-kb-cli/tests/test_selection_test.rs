@@ -838,3 +838,24 @@ mod cross_runner_cli_tests {
         }
     }
 }
+
+#[test]
+fn a_rename_alone_never_proves_a_changed_member() {
+    let repo = changed_repo();
+    let root = repo.path();
+    git(root, &["add", "unit.py"]);
+    git(root, &["commit", "-qm", "body"]);
+    git(root, &["mv", "unit.py", "renamed with space.py"]);
+    let output = cli_text(root, &["blast-radius", "--tests-only", "--json"]);
+    let report: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["clean"], false, "{report}");
+    assert_eq!(report["tests_found"], 0, "{report}");
+    assert!(!report["limits"].as_array().unwrap().is_empty(), "{report}");
+    assert!(
+        report["without_command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["changes"].as_array().unwrap().is_empty())
+    );
+}

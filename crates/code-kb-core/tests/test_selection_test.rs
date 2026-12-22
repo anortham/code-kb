@@ -403,3 +403,204 @@ fn one_test_credits_multiple_subjects_with_a_bounded_origin_list() {
         [0, 1, 2]
     );
 }
+
+#[test]
+fn six_changed_functions_retain_five_verified_subjects_and_disclose_the_cut() {
+    let mut unit = String::new();
+    let mut tests = String::new();
+    for i in 1..=6 {
+        unit.push_str(&format!("def adjust_{i}():\n    return 0\n\n"));
+        tests.push_str(&format!(
+            "from unit import adjust_{i}\n\ndef test_adjust_{i}():\n    assert adjust_{i}()\n\n"
+        ));
+    }
+    let (_temp, ws, conn) = changed(
+        &[("unit.py", &unit), ("test_six.py", &tests)],
+        &[("unit.py", &unit.replace('0', "1"))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 200).unwrap();
+    assert_eq!(page.tests_found, 5, "{page:#?}");
+    assert_eq!(page.without_command_found, 1);
+    assert!(page.limits.iter().any(|l| l.contains("five")));
+}
+
+#[test]
+fn a_fixture_credits_only_tests_taking_it_in_scope() {
+    let fixture = "import pytest\n\n@pytest.fixture\ndef seed():\n    return 2\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("a/conftest.py", fixture),
+            (
+                "a/test_a.py",
+                "def test_yes(seed):\n    assert seed\n\ndef test_no():\n    assert True\n",
+            ),
+            ("b/test_b.py", "def test_other(seed):\n    assert seed\n"),
+        ],
+        &[("a/conftest.py", &fixture.replace('2', "3"))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(page.tests.len(), 1, "{page:#?}");
+    assert_eq!(page.tests[0].name, "test_yes");
+    assert_eq!(page.tests[0].evidence[0].relation, "fixture");
+}
+
+const CSPROJ: &str =
+    "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>";
+#[test]
+fn removing_a_component_annotation_keeps_only_tests_on_the_right_owner() {
+    let code = "namespace Demo;\npublic partial class Gauge {\n    [Parameter]\n    public int Count { get; set; }\n}\n";
+    let tests = "using Bunit;\nusing Xunit;\nnamespace Demo.Tests;\npublic class SampleTests {\n    [Fact]\n    public void Another() {\n        var context = new TestContext();\n        var view = context.RenderComponent<Other>();\n        view.SetParametersAndRender(args => args.Add(p => p.Count, 4));\n    }\n    [Fact]\n    public void ChangesCount() {\n        var context = new TestContext();\n        var view = context.RenderComponent<Gauge>();\n        view.SetParametersAndRender(args => args.Add(p => p.Count, 4));\n    }\n}\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("src/Gauge.razor.cs", code),
+            ("src/Gauge.razor", "<span>@Count</span>\n"),
+            (
+                "src/Other.cs",
+                "namespace Demo;\npublic class Other { public int Count { get; set; } }\n",
+            ),
+            ("tests/SampleTests.cs", tests),
+            ("tests/Unit.csproj", CSPROJ),
+        ],
+        &[("src/Gauge.razor.cs", &code.replace("    [Parameter]\n", ""))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(page.tests.len(), 1, "{page:#?}");
+    assert_eq!(page.tests[0].name, "ChangesCount");
+    assert_eq!(page.tests[0].changes[0].side, "head");
+    assert_eq!(page.tests[0].changes[0].line, 3);
+    assert_eq!(page.tests[0].evidence[0].relation, "owner");
+}
+
+#[test]
+fn a_nearer_fixture_shadows_the_changed_parameter_even_with_an_alias() {
+    let fixture = "import pytest\n\n@pytest.fixture\ndef seed():\n    return 2\n";
+    let child = "import pytest\n\n@pytest.fixture(name='seed')\ndef local_seed():\n    return 7\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("conftest.py", fixture),
+            ("sub/conftest.py", child),
+            (
+                "sub/test_child.py",
+                "def test_local(seed):\n    assert seed\n",
+            ),
+        ],
+        &[("conftest.py", &fixture.replace('2', "4"))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert!(page.tests.is_empty(), "{page:#?}");
+    assert!(page.limits.iter().any(|l| l.contains("fixture")));
+}
+
+#[test]
+fn a_deleted_declaration_and_changed_import_do_not_credit_an_adjacent_function() {
+    let code = "import os\n\ndef kept():\n    return 1\n\ndef removed():\n    return 2\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("unit.py", code),
+            (
+                "test_unit.py",
+                "from unit import kept\n\ndef test_kept():\n    assert kept()\n",
+            ),
+        ],
+        &[("unit.py", "import sys\n\ndef kept():\n    return 1\n")],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert!(page.tests.is_empty(), "{page:#?}");
+    assert!(!page.limits.is_empty());
+}
+
+#[test]
+fn a_new_member_reaches_metadata_enumeration_but_not_other_member_calls() {
+    let code = "namespace Api;\npublic class Shape {\n    public int First() => 1;\n}\n";
+    let tests = "using Xunit;\nusing Api;\nnamespace Tests;\npublic class ShapeTests {\n    [Fact]\n    public void Enumerate() {\n        Assert.NotEmpty(typeof(Shape).GetMethods());\n    }\n    [Fact]\n    public void UseFirst() {\n        Assert.Equal(1, new Shape().First());\n    }\n    [Fact]\n    public void OtherType() {\n        var first = typeof(Shape); var list = typeof(string).GetMethods();\n    }\n}\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("Shape.cs", code),
+            ("tests/ShapeTests.cs", tests),
+            ("tests/Test.csproj", CSPROJ),
+        ],
+        &[(
+            "Shape.cs",
+            &code.replace("}\n", "    public int Second() => 2;\n}\n"),
+        )],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Enumerate"],
+        "{page:#?}"
+    );
+    assert_eq!(page.tests[0].evidence[0].relation, "owner");
+    assert_eq!(page.tests[0].evidence[0].binding, "likely");
+}
+
+#[test]
+fn sharing_a_factory_does_not_prove_method_path_or_dynamic_dispatch() {
+    let app = "from flask import Flask\n\ndef build_one():\n    app = Flask(__name__)\n    app.add_url_rule('/items', view_func=list_items, methods=['GET', 'POST'])\n    return app\n\ndef list_items():\n    return 'ok'\n";
+    let tests = "from one import build_one\nfrom two import build_two\n\ndef test_get():\n    assert build_one().test_client().get('/items')\n\ndef test_other_app():\n    assert build_two().test_client().post('/items')\n\ndef test_dynamic():\n    path = '/items'\n    assert build_one().test_client().post(path)\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("one.py", app),
+            ("two.py", &app.replace("build_one", "build_two")),
+            ("test_web.py", tests),
+        ],
+        &[("one.py", &app.replace(", 'POST'", ""))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_get", "test_dynamic"],
+        "{page:#?}"
+    );
+    assert!(
+        page.tests
+            .iter()
+            .all(|t| t.evidence[0].relation == "factory" && t.reason.contains("unverified")),
+        "{page:#?}"
+    );
+}
+
+#[test]
+fn cutting_a_large_fanout_preserves_direct_tests_and_reports_incomplete_discovery() {
+    let mut uses = String::from("from unit import convert\n");
+    for n in 0..202 {
+        uses.push_str(&format!(
+            "\ndef test_call_{n}():\n    assert convert({n})\n"
+        ));
+    }
+    let (_temp, ws, conn) = changed(
+        &[("unit.py", BASE), ("test_calls.py", &uses)],
+        &[("unit.py", EDIT)],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 200).unwrap();
+    assert!(!page.tests.is_empty(), "{:#?}", page.limits);
+    assert_eq!(page.tests_found + page.without_command_found, 200);
+    assert!(page.limits.iter().any(|l| l.contains("200")));
+}
+
+#[test]
+fn missing_registration_facts_leave_direct_tests_and_disclose_the_gap() {
+    let (_temp, ws, conn) = changed(FILES, &[("unit.py", EDIT)]);
+    drop(conn);
+    let db = ws.root.join(".code-kb/artifact.db");
+    let writable = Connection::open(&db).unwrap();
+    writable
+        .execute_batch("DROP TABLE structural_facts")
+        .unwrap();
+    drop(writable);
+    let conn = open_read_only(&db).unwrap();
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(page.tests_found, 2, "{page:#?}");
+    assert!(
+        page.limits
+            .iter()
+            .any(|l| l.contains("facts were unavailable")),
+        "{page:#?}"
+    );
+}

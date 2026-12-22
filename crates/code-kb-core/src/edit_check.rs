@@ -44,7 +44,7 @@ use crate::workspace::{Workspace, is_hard_excluded};
 use arms::Verdict;
 use binding::{OverloadBinding, TypedOverloads};
 use fields::FieldChange;
-use git::{ChangedFile, Git, Hunks};
+use git::{ChangedFile, DeletionHunk, Git, Hunks, SelectionHunks};
 pub use session::{
     BlockedSite, SessionLock, SessionState, any_site_edited, is_session_id, latest_session_base,
     lock_session, mark_sites, prune_sessions, read_session, record_session_base, write_session,
@@ -68,6 +68,27 @@ pub enum EditCheckError {
     #[error(transparent)]
     Query(#[from] QueryError),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Removal {
+    pub(crate) path: String,
+    pub(crate) old_path: String,
+    pub(crate) head_line: usize,
+    pub(crate) before: usize,
+    pub(crate) annotation: bool,
+    pub(crate) inside_body: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SelectionDiff {
+    pub(crate) touched: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) added: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) removals: Vec<Removal>,
+    pub(crate) incomplete: bool,
+}
+
+const MAX_SELECTION_BLOB_BYTES: usize = 1024 * 1024;
+type VerifiedBlobs = HashMap<String, (Option<Vec<u8>>, Option<Vec<u8>>)>;
 
 /// `Ok` when `root` is inside a git work tree, else [`EditCheckError::NotARepository`].
 pub fn require_repository(root: &Path) -> Result<(), EditCheckError> {
@@ -94,6 +115,351 @@ pub fn uncommitted_changes(
             (file.path, lines)
         })
         .collect())
+}
+
+pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckError> {
+    let git = Git::open(root)?;
+    let base = match git.resolve("HEAD")? {
+        Some(sha) => sha,
+        None => git.empty_tree()?,
+    };
+    let root = std::fs::canonicalize(root)?;
+    let mut diff = SelectionDiff::default();
+    let mut files = Vec::new();
+    for file in git.changed_files(&base)? {
+        if is_hard_excluded(&file.path) || file.base_path.as_deref().is_some_and(is_hard_excluded) {
+            continue;
+        }
+        if !is_plain_relative(&file.path)
+            || file
+                .base_path
+                .as_deref()
+                .is_some_and(|path| !is_plain_relative(path))
+        {
+            diff.incomplete = true;
+            continue;
+        }
+        diff.touched.insert(file.path.clone(), Vec::new());
+        diff.added.insert(file.path.clone(), Vec::new());
+        files.push(file);
+    }
+    let spans = match git.selection_hunks(&base, &files) {
+        Ok(spans) => spans,
+        Err(_) => {
+            diff.incomplete = true;
+            SelectionHunks::default()
+        }
+    };
+    diff.incomplete |= spans.incomplete;
+    for (path, ranges) in spans.touched {
+        if let Some(existing) = diff.touched.get_mut(&path) {
+            existing.extend(ranges);
+        } else {
+            diff.incomplete = true;
+        }
+    }
+    for (path, ranges) in spans.added {
+        if let Some(existing) = diff.added.get_mut(&path) {
+            existing.extend(ranges);
+        } else {
+            diff.incomplete = true;
+        }
+    }
+    for file in &files {
+        if file.untracked {
+            match current_source_bytes(&root, &file.path) {
+                Some(bytes) => {
+                    let lines = source_line_count(&bytes);
+                    diff.touched
+                        .insert(file.path.clone(), vec![(1, lines.max(1))]);
+                    if lines > 0 {
+                        diff.added.insert(file.path.clone(), vec![(1, lines)]);
+                    }
+                }
+                None => diff.incomplete = true,
+            }
+        } else if file
+            .base_path
+            .as_deref()
+            .is_some_and(|old_path| old_path != file.path)
+            && !spans.paths_with_hunks.contains(&file.path)
+        {
+            diff.incomplete = true;
+        }
+    }
+    add_verified_removals(&mut diff, &git, &base, &root, &files, spans.deletions);
+    Ok(diff)
+}
+
+fn add_verified_removals(
+    diff: &mut SelectionDiff,
+    git: &Git,
+    base: &str,
+    root: &Path,
+    files: &[ChangedFile],
+    deletions: Vec<DeletionHunk>,
+) {
+    let mut blobs = VerifiedBlobs::new();
+    let mut verified_paths = HashSet::new();
+    for deletion in deletions {
+        let Some(file) = files.iter().find(|file| {
+            file.path == deletion.path || file.base_path.as_deref() == Some(&deletion.path)
+        }) else {
+            diff.incomplete = true;
+            continue;
+        };
+        if !blobs.contains_key(&file.path) {
+            if verified_paths.len() == 5 {
+                diff.incomplete = true;
+                diff.removals.push(removal(file, &deletion, false, false));
+                continue;
+            }
+            verified_paths.insert(file.path.clone());
+            let old_path = file.base_path.as_deref().unwrap_or(&file.path);
+            let old = match git.regular_base_blob(base, old_path, MAX_SELECTION_BLOB_BYTES) {
+                Ok(Some(bytes)) => Some(bytes),
+                _ => {
+                    diff.incomplete = true;
+                    None
+                }
+            };
+            let current = current_source_bytes(root, &file.path);
+            if current.is_none() {
+                diff.incomplete = true;
+            }
+            blobs.insert(file.path.clone(), (old, current));
+        }
+        let classification = blobs
+            .get(&file.path)
+            .and_then(|(old, current)| Some((old.as_ref()?, current.as_ref()?)))
+            .and_then(|(old, current)| classify_removal(old, current, &deletion));
+        let (annotation, inside_body) = classification.unwrap_or_else(|| {
+            diff.incomplete = true;
+            (false, false)
+        });
+        diff.removals
+            .push(removal(file, &deletion, annotation, inside_body));
+    }
+}
+
+fn removal(
+    file: &ChangedFile,
+    deletion: &DeletionHunk,
+    annotation: bool,
+    inside_body: bool,
+) -> Removal {
+    Removal {
+        path: file.path.clone(),
+        old_path: file.base_path.clone().unwrap_or_else(|| file.path.clone()),
+        head_line: deletion.head_line,
+        before: deletion.before,
+        annotation,
+        inside_body,
+    }
+}
+
+fn current_source_bytes(root: &Path, path: &str) -> Option<Vec<u8>> {
+    if !is_plain_relative(path) {
+        return None;
+    }
+    let components: Vec<_> = Path::new(path).components().collect();
+    let mut candidate = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        candidate.push(name);
+        let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+        if metadata.file_type().is_symlink() {
+            return None;
+        }
+        if index + 1 < components.len() {
+            if !metadata.is_dir() || std::fs::symlink_metadata(candidate.join(".git")).is_ok() {
+                return None;
+            }
+        } else if !metadata.is_file() {
+            return None;
+        }
+    }
+    let candidate = candidate.canonicalize().ok()?;
+    if !candidate.starts_with(root) {
+        return None;
+    }
+    if std::fs::metadata(&candidate).ok()?.len() > MAX_SELECTION_BLOB_BYTES as u64 {
+        return None;
+    }
+    std::fs::read(candidate).ok()
+}
+
+fn classify_removal(
+    old_bytes: &[u8],
+    current_bytes: &[u8],
+    deletion: &DeletionHunk,
+) -> Option<(bool, bool)> {
+    if old_bytes.contains(&0) || current_bytes.contains(&0) {
+        return None;
+    }
+    let start = deletion.head_line.checked_sub(1)?;
+    let mut old_lines = source_lines(old_bytes);
+    let previous_old = if start == 0 {
+        None
+    } else {
+        old_lines.nth(start - 1)
+    };
+    let mut annotations_only = true;
+    let mut body_only = true;
+    let mut has_nonempty_line = false;
+    let mut removed_count = 0;
+    for line in old_lines.by_ref().take(deletion.removed_lines) {
+        removed_count += 1;
+        let (body, _) = source_line_body(line);
+        let text = std::str::from_utf8(body).ok()?;
+        let nonempty = !text.trim().is_empty();
+        has_nonempty_line |= nonempty;
+        annotations_only &= is_annotation_line(text);
+        body_only &=
+            !is_declaration_or_annotation(text) && !body.contains(&b'{') && !body.contains(&b'}');
+    }
+    if removed_count != deletion.removed_lines {
+        return None;
+    }
+    let next_old = old_lines.next();
+    let mut current_lines = source_lines(current_bytes);
+    let previous_current = if deletion.before == 0 {
+        None
+    } else {
+        current_lines.nth(deletion.before - 1)
+    };
+    let next_current = current_lines.next();
+    if !same_source_line(previous_old, previous_current)
+        || !same_source_line(next_old, next_current)
+    {
+        return None;
+    }
+    let next_is_nonempty = next_old.is_some_and(|line| {
+        let (body, _) = source_line_body(line);
+        std::str::from_utf8(body)
+            .ok()
+            .is_some_and(|text| !text.trim().is_empty())
+    });
+    let annotation = annotations_only && next_is_nonempty;
+    let inside_body =
+        previous_old.is_some() && next_old.is_some() && has_nonempty_line && body_only;
+    Some((annotation, inside_body))
+}
+
+fn source_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|&byte| byte == b'\n')
+}
+
+fn source_line_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| byte == b'\n').count()
+        + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'))
+}
+
+fn source_line_body(line: &[u8]) -> (&[u8], bool) {
+    let terminated = line.ends_with(b"\n");
+    let body = if terminated {
+        let body = &line[..line.len() - 1];
+        body.strip_suffix(b"\r").unwrap_or(body)
+    } else {
+        line
+    };
+    (body, terminated)
+}
+
+fn same_source_line(left: Option<&[u8]>, right: Option<&[u8]>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => source_line_body(left) == source_line_body(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn is_annotation_line(line: &str) -> bool {
+    let line = line.trim();
+    if let Some(inner) = line
+        .strip_prefix("#[")
+        .and_then(|text| text.strip_suffix(']'))
+    {
+        return annotation_invocation(inner.trim());
+    }
+    if let Some(inner) = line
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+    {
+        return annotation_invocation(inner.trim());
+    }
+    line.strip_prefix('@').is_some_and(annotation_invocation)
+}
+
+fn annotation_invocation(text: &str) -> bool {
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    if !(first == '_' || first.is_ascii_alphabetic()) {
+        return false;
+    }
+    let name_end = text
+        .char_indices()
+        .take_while(|(_, character)| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '$' | ':' | '-')
+        })
+        .map(|(index, character)| index + character.len_utf8())
+        .last()
+        .unwrap_or(0);
+    let rest = text[name_end..].trim();
+    rest.is_empty() || (rest.starts_with('(') && rest.ends_with(')'))
+}
+
+fn is_declaration_or_annotation(line: &str) -> bool {
+    let line = line.trim();
+    if is_annotation_line(line) {
+        return true;
+    }
+    let words: Vec<_> = line
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "fn" | "def"
+                | "func"
+                | "function"
+                | "fun"
+                | "sub"
+                | "proc"
+                | "procedure"
+                | "class"
+                | "struct"
+                | "interface"
+                | "trait"
+                | "enum"
+                | "record"
+                | "impl"
+                | "type"
+                | "module"
+                | "namespace"
+                | "member"
+                | "constructor"
+        )
+    }) {
+        return true;
+    }
+    let Some(paren) = line.find('(') else {
+        return false;
+    };
+    let prefix = &line[..paren];
+    if prefix.contains(['.', '=', '!', '?']) {
+        return false;
+    }
+    let prefix_words: Vec<_> = prefix.split_whitespace().collect();
+    prefix_words.len() > 1
+        && !matches!(
+            prefix_words[0],
+            "return" | "throw" | "await" | "yield" | "if" | "for" | "while" | "switch"
+        )
 }
 
 /// The commit `HEAD` names in the repository that holds `root`: `None` outside a repository and
@@ -4298,6 +4664,57 @@ mod tests {
     use super::*;
     use crate::models::ReferenceSite;
 
+    struct GitRepo {
+        _temp: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl GitRepo {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().to_path_buf();
+            git(&root, &["init", "-q"]);
+            Self { _temp: temp, root }
+        }
+
+        fn write(&self, path: &str, content: &str) {
+            let path = self.root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+
+        fn commit(&self) {
+            git(&self.root, &["add", "-A"]);
+            git(
+                &self.root,
+                &[
+                    "-c",
+                    "user.name=code-kb test",
+                    "-c",
+                    "user.email=code-kb@example.invalid",
+                    "commit",
+                    "-qm",
+                    "initial",
+                ],
+            );
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-C"])
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     fn row(
         name: &str,
         kind: &str,
@@ -4525,5 +4942,158 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(seeds_cut, Some((MAX_WALK_SEEDS, MAX_WALK_SEEDS + 2)));
+    }
+
+    #[test]
+    fn selection_diff_marks_removed_annotations() {
+        let repo = GitRepo::new();
+        repo.write(
+            "src/handler.cs",
+            "class Handler {\n    [Parameter]\n    public string Name { get; set; }\n}\n",
+        );
+        repo.commit();
+        repo.write(
+            "src/handler.cs",
+            "class Handler {\n    public string Name { get; set; }\n}\n",
+        );
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(
+            diff.removals,
+            vec![Removal {
+                path: "src/handler.cs".to_string(),
+                old_path: "src/handler.cs".to_string(),
+                head_line: 2,
+                before: 1,
+                annotation: true,
+                inside_body: false,
+            }]
+        );
+        assert_eq!(diff.touched.get("src/handler.cs"), Some(&vec![(1, 1)]));
+    }
+
+    #[test]
+    fn selection_diff_does_not_mark_an_erased_member_as_body_text() {
+        let repo = GitRepo::new();
+        repo.write(
+            "src/service.rs",
+            "struct Service;\nimpl Service {\n    fn erased(&self) {}\n    fn kept(&self) {}\n}\n",
+        );
+        repo.commit();
+        repo.write(
+            "src/service.rs",
+            "struct Service;\nimpl Service {\n    fn kept(&self) {}\n}\n",
+        );
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.removals.len(), 1);
+        assert_eq!(diff.removals[0].head_line, 3);
+        assert!(!diff.removals[0].annotation);
+        assert!(!diff.removals[0].inside_body);
+    }
+
+    #[test]
+    fn selection_diff_marks_removed_registration_lines_inside_bodies() {
+        let repo = GitRepo::new();
+        repo.write(
+            "src/routes.ts",
+            "function configure() {\n    app.map(\"/x\", handler);\n    keep();\n}\n",
+        );
+        repo.commit();
+        repo.write("src/routes.ts", "function configure() {\n    keep();\n}\n");
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.removals.len(), 1);
+        assert_eq!(diff.removals[0].head_line, 2);
+        assert_eq!(diff.removals[0].before, 1);
+        assert!(!diff.removals[0].annotation);
+        assert!(diff.removals[0].inside_body);
+    }
+
+    #[test]
+    fn selection_diff_separates_added_lines_from_a_pure_deletion() {
+        let repo = GitRepo::new();
+        repo.write(
+            "src/service.rs",
+            "fn run() {\n    first();\n    keep();\n    old();\n    tail();\n}\n",
+        );
+        repo.commit();
+        repo.write(
+            "src/service.rs",
+            "fn run() {\n    first_new();\n    keep();\n    tail();\n}\n",
+        );
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.added.get("src/service.rs"), Some(&vec![(2, 2)]));
+        assert_eq!(diff.removals.len(), 1);
+        assert_eq!(diff.removals[0].head_line, 4);
+        assert_eq!(diff.removals[0].before, 3);
+        assert!(diff.removals[0].inside_body);
+    }
+
+    #[test]
+    fn selection_diff_reports_untracked_lines_as_added() {
+        let repo = GitRepo::new();
+        repo.write("src/base.rs", "fn base() {}\n");
+        repo.commit();
+        repo.write("src/new.rs", "fn added() {}\n");
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.touched.get("src/new.rs"), Some(&vec![(1, 1)]));
+        assert_eq!(diff.added.get("src/new.rs"), Some(&vec![(1, 1)]));
+        assert!(!diff.incomplete);
+    }
+
+    #[test]
+    fn selection_diff_uses_the_empty_tree_before_the_first_commit() {
+        let repo = GitRepo::new();
+        repo.write("src/new.rs", "fn added() {}\n");
+        git(&repo.root, &["add", "src/new.rs"]);
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.added.get("src/new.rs"), Some(&vec![(1, 1)]));
+        assert_eq!(diff.touched.get("src/new.rs"), Some(&vec![(1, 1)]));
+        assert!(!diff.incomplete);
+    }
+
+    #[test]
+    fn selection_diff_treats_crlf_context_as_unchanged() {
+        let repo = GitRepo::new();
+        git(&repo.root, &["config", "core.autocrlf", "true"]);
+        repo.write(
+            "src/service.cs",
+            "class Service {\n    void Run() {\n        old();\n        tail();\n    }\n}\n",
+        );
+        repo.commit();
+        repo.write(
+            "src/service.cs",
+            "class Service {\r\n    void Run() {\r\n        tail();\r\n    }\r\n}\r\n",
+        );
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert_eq!(diff.removals.len(), 1);
+        assert!(diff.removals[0].inside_body);
+        assert!(!diff.incomplete);
+    }
+
+    #[test]
+    fn selection_diff_marks_a_rename_without_content_hunks_incomplete() {
+        let repo = GitRepo::new();
+        repo.write("src/old.rs", "fn stable() {}\n");
+        repo.commit();
+        git(&repo.root, &["mv", "src/old.rs", "src/new.rs"]);
+
+        let diff = selection_diff(&repo.root).unwrap();
+
+        assert!(diff.incomplete);
+        assert_eq!(diff.touched.get("src/new.rs"), Some(&Vec::new()));
+        assert_eq!(diff.added.get("src/new.rs"), Some(&Vec::new()));
     }
 }
