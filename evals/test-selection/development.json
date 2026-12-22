@@ -1,0 +1,45 @@
+{
+  "source": "2514a88",
+  "purpose": "Visible development diagnostics, excluded from confirmation.",
+  "fixtures": [
+    {
+      "manifest": "evals/change-verification/precision/dotnet/cases.json",
+      "checks": [
+        "direct method",
+        "transitive consumer",
+        "Blazor markup",
+        "removed parameter",
+        "metadata enumeration",
+        "deleted registration",
+        "helper and parameter collisions"
+      ]
+    },
+    {
+      "manifest": "evals/change-verification/development.json",
+      "checks": [
+        "Rating custom-star-count test in first three without Accordion",
+        "Tabs gaps",
+        "Flask GET and POST scope",
+        "both stale callers and repaired control"
+      ]
+    },
+    {
+      "manifest": "evals/bug-replay/README.md",
+      "checks": [
+        "ordinary impact discovery and blind spots only"
+      ]
+    }
+  ],
+  "comparisons": [
+    "release impact order",
+    "same identities with ranking",
+    "bounded supplemental subjects"
+  ],
+  "performance": [
+    "clean",
+    "small",
+    "mixed",
+    "large fan-out",
+    "discovery cut"
+  ]
+}
