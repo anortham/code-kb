@@ -768,8 +768,15 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   For an addition require three or more comparable peers with the same marker on both sides.
   Compare HTTP registrations across the changed files by scope, method and effective path.
   A lost registration alone cannot establish endpoint absence or identify a client by URL.
-  Prefer direct tests and retain reference labels, evidence locations, revision sides and coverage
-  limits. Show three advisory findings by default. Shape checks have priority under the shared
+  Only `review` findings contribute test commands or advice to the default answer. Keep
+  `observed` and `updated_together` factual, with test candidates available on expansion.
+  Pair a Python descriptor read and a call only when both references resolve and the matching
+  assertion is intact. A remaining read, a deleted expectation or incomplete evidence prevents
+  pairing. A custom decorator requires independent support, such as a test reading that exact
+  marker on the bound member. See [language limits](docs/language-support.md#advisory-checks).
+  Prefer direct tests to tests of the declaring type or surviving registration callable.
+  Preserve name-only labels, evidence locations, revision sides and coverage limits. Show
+  three findings by default with reviews first. Shape checks have priority under the shared
   budgets. Keep `EditCheck`, `ShapeChange`, `SessionState` and the shape-only Stop path compatible.
   See [edit checks](docs/edit-check.md#advisory-findings).
 - Edit check: `check_edit` (CLI `code-kb check [--base REV]`, `verify_edit_op` in `ops.rs`) compares the

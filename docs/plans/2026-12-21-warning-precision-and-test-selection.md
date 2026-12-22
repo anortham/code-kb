@@ -1,6 +1,8 @@
 # Fewer false alarms and better test suggestions
 
-**Follow-up to milestone 1 · 21 December 2026 · Implementation in progress**
+**Follow-up to milestone 1 · 21 December 2026 · Implemented · Combined candidate rejected**
+
+The [second trial](../../evals/change-verification/precision/results.md) met the test-selection target with 12 of 24 faults. It missed all eight useful registration reviews and gave unnecessary instructions on 13 of 48 valid edits. Keep the candidate local. The [AgentCt comparison](../../evals/change-verification/precision/agentct.md) found no additional top-three hits.
 
 **Goal.** After an edit, tell the agent which expectation may still be unmet and give it up to three specific tests worth running first. Keep an accurate record of a changed contract even when there is no reason to interrupt the agent.
 
@@ -151,14 +153,14 @@ Paths below use `C` for `crates/code-kb-core`, `L` for `crates/code-kb-cli`, `E`
 
 **Interface and approach.** Publish aggregate counts, per-family misses, source identities, commands, evidence limits and a keep or reject decision. Keep raw fixture sources, execution traces and hidden answers private. Two readers adjudicate disputed alerts against the request, source and tests before seeing totals.
 
-- [ ] Run the public Radzen, Flask and NodaTime cases. Retain the `Stars` test, exclude the unrelated Accordion test, identify only the lost POST and preserve the two proven stale callers and their repair. Check original language and performance limits. Do not substitute another extractor for missing facts.
-- [ ] Score the new static candidate once. Count eligible tests found anywhere in the retained report, named in the first three and actually reached by the first three specific commands separately. Show findings-only and whole-report results, selection breadth, unsupported commands, missed witnesses, valid-edit noise, per-diff and per-finding precision, false blocks and any lost legacy hits.
-- [ ] Complete the branch gate and record the decision using `serial-worker-commit`. A failure ends this comparison. Preserve the result and require a new independent set for a revision.
+- [x] Run the public Radzen, Flask and NodaTime cases. Retain the `Stars` test, exclude the unrelated Accordion test, identify only the lost POST and preserve the two proven stale callers and their repair. Check original language and performance limits. Do not substitute another extractor for missing facts.
+- [x] Score the new static candidate once. Count eligible tests found anywhere in the retained report, named in the first three and actually reached by the first three specific commands separately. Show findings-only and whole-report results, selection breadth, unsupported commands, missed witnesses, valid-edit noise, per-diff and per-finding precision, false blocks and any lost legacy hits.
+- [x] Complete the branch gate and record the decision using `serial-worker-commit`. A failure ends this comparison. Preserve the result and require a new independent set for a revision.
 
-## Proposed decision rule to freeze at P0
+## Decision rule frozen at P0
 
 Retain every original requirement. All mandatory development checks pass, each family has at least **6/8 useful findings**, at most **2/48** valid edits receive unnecessary instructions, all proven catches survive and no new false blocks appear. A factual delta alone earns zero fault credit. Keep all unsupported examples in the denominator. For ranking use the whole report’s ordered, deduplicated `tests` commands before any broader command. Count one hit per fault and record per-finding suggestions separately. Measure [latency and retained memory](../../evals/change-verification/protocol.md#timing-and-memory) under the existing limits.
 
-Add a proposed test-selection requirement. On the same fresh 24 faults the first three distinct specific commands must exercise a failing witness on **at least 8/24** and **at least four more faults than the stronger baseline**. This proposal asks for a meaningful gain over the original four hits and guards against an easier new set. A method command may run its own parameter cases if its declared scope matches the observed inventory. A project run, mismatched filter or command that cannot run earns zero. Compare against both baselines using the same rule. Record displaced direct hits individually and require the existing proven-shape regression controls to pass. Report how many findings became factual and how many real failures that would have hidden. Include the fallback line when judging valid controls.
+The test-selection requirement applies to both the absolute score and the improvement. On the same fresh 24 faults the first three distinct specific commands must exercise a failing witness on **at least 8/24** and **at least four more faults than the stronger baseline**. This requires a meaningful gain over the original four hits and guards against an easier new set. A method command may run its own parameter cases if its declared scope matches the observed inventory. A project run, mismatched filter or command that cannot run earns zero. Compare against both baselines using the same rule. Record displaced direct hits individually and require the existing proven-shape regression controls to pass. Report how many findings became factual and how many real failures that would have hidden. Include the fallback line when judging valid controls.
 
 A pass qualifies the explicit check for a separate rollout decision. It grants no approval to merge, change defaults, run a model campaign or add a runtime dependency.
