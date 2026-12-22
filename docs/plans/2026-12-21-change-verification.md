@@ -19,6 +19,8 @@ The evidence establishes a change worth checking. Only the test run establishes 
 
 The [explicit-check replay](../../evals/change-verification/results.md) rejected the combined candidate. The public examples improved, but the locked comparison missed half the marker losses and interrupted too many valid edits. Keep these changes on the development branch. Revisit consumer evidence and test selection before a fresh independent replay. H1 and the agent comparison remain deferred. The [follow-up](2026-12-21-warning-precision-and-test-selection.md) improved exact top-three selection from 8 to 12 on a fresh set of 24 faults. The [second trial](../../evals/change-verification/precision/results.md) rejected the combined change because it hid ten real failures and still interrupted 13 of 48 valid edits.
 
+The [independent test-selection plan](2026-12-21-independent-test-selection.md) proposes an opt-in view of the existing impact tool on the released code line. It measures which commands actually catch failures and whether running them first saves time. The warning experiments remain closed.
+
 ## Roadmap
 
 | Milestone | What the agent gains | Decision |
