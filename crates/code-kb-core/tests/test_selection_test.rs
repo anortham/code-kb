@@ -326,3 +326,80 @@ fn a_large_unknown_diff_reports_its_cut_without_echoing_every_path() {
     assert!(page.limits.iter().any(|s| s.contains("200")));
     assert!(page.tests.is_empty());
 }
+
+#[test]
+fn comparable_direct_tests_cover_another_edit_before_repeating_the_first() {
+    let unit = "def alpha():\n    return 1\n\ndef beta():\n    return 2\n";
+    let tests = "from unit import alpha, beta\n\ndef test_a():\n    assert alpha()\n\ndef test_b():\n    assert alpha()\n\ndef test_c():\n    assert alpha()\n\ndef test_z():\n    assert beta()\n";
+    let (_temp, ws, conn) = changed(
+        &[("unit.py", unit), ("test_pair.py", tests)],
+        &[("unit.py", &unit.replace("return ", "return 3 + "))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 2).unwrap();
+    assert_eq!(page.tests_found, 4, "{page:#?}");
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_a", "test_z"]
+    );
+    let next = select_diff_tests(&ws, &conn, 2, 2, 2).unwrap();
+    assert_eq!(
+        next.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_b", "test_c"]
+    );
+    let all = select_diff_tests(&ws, &conn, 2, 0, 200).unwrap();
+    assert_eq!(
+        all.tests,
+        page.tests.into_iter().chain(next.tests).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn changed_tests_and_longer_paths_follow_a_direct_consumer() {
+    let unit = "def convert(value):\n    return value\n\ndef caller():\n    return convert(3)\n";
+    let tests = "from unit import convert, caller\n\ndef test_self():\n    assert True\n\ndef test_indirect():\n    assert caller()\n\ndef test_direct():\n    assert convert(4)\n";
+    let (_temp, ws, conn) = changed(
+        &[("unit.py", unit), ("test_scope.py", tests)],
+        &[
+            ("unit.py", &unit.replace("return value", "return value + 1")),
+            ("test_scope.py", &tests.replace("True", "1")),
+        ],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_direct", "test_indirect", "test_self"],
+        "{page:#?}"
+    );
+    assert_eq!(page, select_diff_tests(&ws, &conn, 2, 0, 3).unwrap());
+}
+
+#[test]
+fn one_test_credits_multiple_subjects_with_a_bounded_origin_list() {
+    let unit = "def alpha(): return 1\ndef beta(): return 1\ndef gamma(): return 1\ndef delta(): return 1\n";
+    let tests = "from unit import alpha,beta,gamma,delta\n\ndef test_everything():\n    assert alpha() + beta() + gamma() + delta()\n";
+    let (_temp, ws, conn) = changed(
+        &[("unit.py", unit), ("test_all.py", tests)],
+        &[("unit.py", &unit.replace('1', "2"))],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert_eq!(page.tests_found, 1, "{page:#?}");
+    assert_eq!(page.tests[0].changes.len(), 3, "{page:#?}");
+    assert_eq!(page.tests[0].changes_omitted, 1);
+    assert_eq!(
+        page.tests[0]
+            .evidence
+            .iter()
+            .map(|e| e.change_index)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+}

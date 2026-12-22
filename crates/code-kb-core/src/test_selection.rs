@@ -510,6 +510,63 @@ fn resolve_locations(
     Ok(tests)
 }
 
+fn strength(e: &Evidence) -> (u8, usize, u8) {
+    let binding = match e.binding {
+        "proven" => 0,
+        "likely" => 1,
+        _ => 2,
+    };
+    let tier = match (binding, e.relation) {
+        (2, _) => 5,
+        (_, "direct") => 0,
+        (_, "caller" | "fixture") => 1,
+        (_, "factory" | "owner") => 2,
+        (_, "edited_test") => 3,
+        _ => 4,
+    };
+    (tier, e.hops.unwrap_or(usize::MAX), binding)
+}
+
+fn rank(tests: &mut [SelectedTest]) {
+    let mut counts = BTreeMap::<Change, usize>::new();
+    for at in 0..tests.len() {
+        let key = |i: &usize| {
+            let row = &tests[*i];
+            let priority = row.evidence.iter().map(strength).min();
+            let uses = row
+                .evidence
+                .iter()
+                .filter(|e| Some(strength(e)) == priority)
+                .map(|e| {
+                    counts
+                        .get(&row.changes[e.change_index])
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .min()
+                .unwrap_or(usize::MAX);
+            (
+                priority.unwrap_or((6, usize::MAX, 2)),
+                uses,
+                &row.path,
+                row.line,
+                &row.name,
+            )
+        };
+        let Some(index) = (at..tests.len()).min_by_key(key) else {
+            break;
+        };
+        tests.swap(at, index);
+        for e in &tests[at].evidence {
+            if matches!(e.binding, "likely" | "proven") {
+                *counts
+                    .entry(tests[at].changes[e.change_index].clone())
+                    .or_default() += 1;
+            }
+        }
+    }
+}
+
 /// Select specific tests for the current diff without running them.
 pub fn select_diff_tests(
     workspace: &Workspace,
@@ -601,6 +658,8 @@ pub fn select_diff_tests(
     }
     page.broader_commands = scoped_suites(workspace, &broader, &mut map.limits);
     page.limits = map.limits.into_iter().collect();
+    rank(&mut page.tests);
+    rank(&mut page.without_command);
     page.tests_found = page.tests.len();
     page.without_command_found = page.without_command.len();
     page.tests = page.tests.into_iter().skip(offset).take(limit).collect();
