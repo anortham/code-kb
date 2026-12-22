@@ -1,0 +1,131 @@
+{
+  "schema": 1,
+  "fixture": "dotnet-development-coverage",
+  "target_framework": "net10.0",
+  "test_projects": [
+    "tests/DevelopmentFixture.Tests/DevelopmentFixture.Tests.csproj",
+    "tests/TransitiveConsumer.Tests/TransitiveConsumer.Tests.csproj",
+    "tests/DevelopmentFixture.Decoys.Tests/DevelopmentFixture.Decoys.Tests.csproj"
+  ],
+  "test_runner": "xunit-v2-vstest",
+  "witness_tests": [
+    "DevelopmentFixture.Tests.ContractTests.DirectMethodEditHasATest",
+    "DevelopmentFixture.Tests.ContractTests.BlazorMarkupHasATest",
+    "DevelopmentFixture.Tests.ContractTests.RemovedParameterHasATest",
+    "DevelopmentFixture.Tests.ContractTests.ReflectionMemberHasATest",
+    "DevelopmentFixture.Tests.ContractTests.DeletedRegistrationHasATest",
+    "TransitiveConsumer.Tests.ConsumerTests.TransitiveConsumerHasATest"
+  ],
+  "scenarios": [
+    {
+      "id": "direct-method",
+      "source": "src/DevelopmentFixture.Core/Contracts.cs",
+      "line": 9,
+      "test": "DevelopmentFixture.Tests.ContractTests.DirectMethodEditHasATest",
+      "competing_tests": [
+        "DevelopmentFixture.Tests.ContractTests.ActionMethodHasNonBlankLabel",
+        "DevelopmentFixture.Tests.ContractTests.ActionMethodHasShortLabel",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionContractHasShortText",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionContractIsUsable"
+      ],
+      "edit": "change the direct method's returned text",
+      "expected_base": "pass",
+      "expected_changed": "fail"
+    },
+    {
+      "id": "blazor-markup",
+      "source": "src/DevelopmentFixture.Core/ActionBadge.razor",
+      "line": 1,
+      "test": "DevelopmentFixture.Tests.ContractTests.BlazorMarkupHasATest",
+      "competing_tests": [
+        "DevelopmentFixture.Tests.ContractTests.ActionBadgeKeepsButtonMarkup",
+        "DevelopmentFixture.Tests.ContractTests.ActionBadgeHasDefaultLimit",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionBadgeKeepsDefaultLimit",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionBadgeRendersAButton"
+      ],
+      "edit": "change the rendered action label",
+      "expected_base": "pass",
+      "expected_changed": "fail",
+      "coverage_kind": "component"
+    },
+    {
+      "id": "removed-parameter",
+      "source": "src/DevelopmentFixture.Core/ActionBadge.razor",
+      "line": 4,
+      "test": "DevelopmentFixture.Tests.ContractTests.RemovedParameterHasATest",
+      "competing_tests": [
+        "DevelopmentFixture.Tests.ContractTests.MaximumItemsPropertyExists",
+        "DevelopmentFixture.Tests.ContractTests.DefaultMaximumItemsIsTwo",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionBadgeKeepsDefaultLimit",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ActionBadgeRendersAButton"
+      ],
+      "edit": "remove the Blazor ParameterAttribute",
+      "expected_base": "pass",
+      "expected_changed": "fail",
+      "coverage_kind": "component"
+    },
+    {
+      "id": "reflection-member",
+      "source": "src/DevelopmentFixture.Core/Contracts.cs",
+      "line": 21,
+      "test": "DevelopmentFixture.Tests.ContractTests.ReflectionMemberHasATest",
+      "competing_tests": [
+        "DevelopmentFixture.Tests.ContractTests.AReflectionSurfaceHasPublicMethods",
+        "DevelopmentFixture.Tests.ContractTests.AReflectionCategoryIsPublic",
+        "DevelopmentFixture.Tests.ContractTests.ReflectionSurfaceReturnsCategory",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ReflectionSurfaceHasMethods",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ReflectionCategoryIsPublic",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.ReflectionSurfaceReturnsCategory"
+      ],
+      "edit": "add a public member without the marker carried by its three existing peers",
+      "expected_base": "pass",
+      "expected_changed": "fail",
+      "coverage_kind": "no-member-body-execution"
+    },
+    {
+      "id": "deleted-registration",
+      "source": "src/DevelopmentFixture.Core/Contracts.cs",
+      "line": 28,
+      "test": "DevelopmentFixture.Tests.ContractTests.DeletedRegistrationHasATest",
+      "competing_tests": [
+        "DevelopmentFixture.Tests.ContractTests.AboutRegistrationHasATest",
+        "DevelopmentFixture.Tests.ContractTests.MissingRouteReturnsNotFound",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.AboutRouteRespondsOverHttp",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.UnknownRouteRespondsNotFound"
+      ],
+      "edit": "remove the health route registration",
+      "expected_base": "pass",
+      "expected_changed": "fail",
+      "protocol": "HTTP"
+    },
+    {
+      "id": "transitive-consumer",
+      "source": "src/DevelopmentFixture.Core/Contracts.cs",
+      "line": 35,
+      "test": "TransitiveConsumer.Tests.ConsumerTests.TransitiveConsumerHasATest",
+      "competing_tests": [
+        "TransitiveConsumer.Tests.ConsumerTests.CurrentDisplayNameIsNonBlank",
+        "TransitiveConsumer.Tests.ConsumerTests.CurrentDisplayNameIsShort",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.DisplayNameApiReturnsOneWord",
+        "DevelopmentFixture.Decoys.Tests.SmokeTests.DisplayNameApiReturnsText"
+      ],
+      "edit": "change output in the core project",
+      "expected_base": "pass",
+      "expected_changed": "fail",
+      "project_chain": [
+        "tests/TransitiveConsumer.Tests/TransitiveConsumer.Tests.csproj",
+        "src/DevelopmentFixture.Api/DevelopmentFixture.Api.csproj",
+        "src/DevelopmentFixture.Core/DevelopmentFixture.Core.csproj"
+      ]
+    }
+  ],
+  "filter_collision": {
+    "test": "DevelopmentFixture.Tests.ContractTests.AmbiguousFilterCases",
+    "case_display_names": [
+      "value: 2",
+      "value: 20"
+    ],
+    "filter": "DisplayName~value%3A 2",
+    "expected_matches": 2
+  }
+}

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/DevelopmentFixture.Core/DevelopmentFixture.Core.csproj" />
+  <Project Path="src/DevelopmentFixture.Api/DevelopmentFixture.Api.csproj" />
+  <Project Path="tests/DevelopmentFixture.Tests/DevelopmentFixture.Tests.csproj" />
+  <Project Path="tests/TransitiveConsumer.Tests/TransitiveConsumer.Tests.csproj" />
+  <Project Path="tests/DevelopmentFixture.Decoys.Tests/DevelopmentFixture.Decoys.Tests.csproj" />
+</Solution>

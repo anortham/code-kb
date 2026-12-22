@@ -1,0 +1,5 @@
+**/bin/
+**/obj/
+TestResults/
+.agentct/
+__pycache__/
