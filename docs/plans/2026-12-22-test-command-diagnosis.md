@@ -65,10 +65,10 @@ Use `razorback:executing-plans` for the sequence. When separate workers help, us
 
 **Interface** — Write private `cases.jsonl` with one record per snapshot and `candidates.jsonl` with one per candidate and stage. Join on opaque task, variant, origin, relative path, location and qualified identity. Keep source symbols and runner case IDs distinct. Store missing and ambiguous joins explicitly. Index-local IDs never establish identity across snapshots.
 
-- [ ] Check `inputs(..., freeze=False)`, stage contents, executable hashes and recorded tool versions against the [verification record](../../evals/test-selection/results.md#verification) and stage locks. Distinguish archive corruption from local tool drift. Never rewrite a lock. Missing evidence stays unverified.
-- [ ] Account for 24 faults, 24 clean bases and 48 valid edits. Cross-tabulate the release's first three and full list against S1, S2 and S3 by fault. Preserve the published `listed` classification beside an independent check against the actual owner, project, file or package, method and parameters. Flag false or ambiguous name matches without changing the original score.
-- [ ] Reconcile the five successes, eleven commandless faults and eight absences. Count each fault once. Retain every matching row, including multiple witnesses, duplicate titles and merged locations. Keep dropped rows, commands below the cutoff, broader suggestions and failed attempts distinct.
-- [ ] Verify with synthetic same-name decoys, duplicate cases, missing rows and a tampered lock. Apply `serial-worker-commit`.
+- [x] Check `inputs(..., freeze=False)`, stage contents, executable hashes and recorded tool versions against the [verification record](../../evals/test-selection/results.md#verification) and stage locks. Distinguish archive corruption from local tool drift. Never rewrite a lock. Missing evidence stays unverified.
+- [x] Account for 24 faults, 24 clean bases and 48 valid edits. Cross-tabulate the release's first three and full list against S1, S2 and S3 by fault. Preserve the published `listed` classification beside an independent check against the actual owner, project, file or package, method and parameters. Flag false or ambiguous name matches without changing the original score.
+- [x] Reconcile the five successes, eleven commandless faults and eight absences. Count each fault once. Retain every matching row, including multiple witnesses, duplicate titles and merged locations. Keep dropped rows, commands below the cutoff, broader suggestions and failed attempts distinct.
+- [x] Verify with synthetic same-name decoys, duplicate cases, missing rows and a tampered lock. Apply `serial-worker-commit`.
 
 ### D1 · Test the Node runner hypothesis
 
