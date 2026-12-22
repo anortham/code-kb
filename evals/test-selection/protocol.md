@@ -1,6 +1,6 @@
 # Independent diff test selection
 
-Frozen before product edits. The reference plan is `docs/plans/2026-12-21-independent-test-selection.md` on the preserved research branch at `2514a88`. Main `d91de2e` has the product source of release `e92c126`. No advisory or blocking change enters this trial. The [development checks](development.json) and both earlier trials are excluded from grading.
+The scoring policy was frozen before product edits. The reference plan is `docs/plans/2026-12-21-independent-test-selection.md` on the preserved research branch at `2514a88`. Main `d91de2e` has the product source of release `e92c126`. No advisory or blocking change enters this trial. The [development checks](development.json) and both earlier trials are excluded from grading.
 
 ## Lock
 
@@ -9,6 +9,10 @@ Independent authors supply 24 trusted tasks in `target/selection/private`. Each 
 Use eight changes to implementations, eight member or contract changes and eight indirect cases. Cover Python, Go, JavaScript and C#, at least eight real edits across at least three pinned repositories, six multi-change and four ambiguous or parameterized tasks. Each eligible scope has at least twelve runnable cases and five plausible competing methods. Register relevant tests, direct witnesses, control expectations, reason types and justified fallback scope before output. A complete clean run passes. Each fault fails the pre-registered witnesses. A meaningful valid change merits a targeted test. Twelve additional controls have no linked test. Twelve more make cosmetic changes where a test of the same unit is acceptable.
 
 Run the complete registered scope on all 96 snapshots, independently of the index and without coverage instrumentation. Three locked entries use an entire pytest module as their eligible suite. Use the same registered command for inventory and both timing paths. A recommendation outside that scope cannot score. Other entries use the full runner default in the registered project. Record all identities including parameters, projects, outcomes, skips and process exits. Require unchanged discovery and skip status. Reject missing and duplicate observations, source drift, conflicting runner results and mismatched build hashes. Check original source bytes after execution. Exclude generated cache and build outputs. The fixture and process boundary assumes trusted projects. Never interpret generated commands using a shell.
+
+### Screening correction
+
+An extended comparison against 250 prior edits identified one repeated mechanism after initial screening and the first inventory lock. Work on the public S1 interface had begun. An independent author replaced the task without seeing any product output. The replacement passed the same screen and the four full-run checks. The first lock at `4c0efc3` is superseded. Only five hashes changed, covering one task's four snapshots and registration. The earlier evidence remains separate. No candidate had been run on any of these tasks. Use the replacement lock for every arm, including a fresh historical capture.
 
 ## Capture and grading
 
