@@ -5033,6 +5033,7 @@ mod tests {
         assert_eq!(diff.removals[0].head_line, 4);
         assert_eq!(diff.removals[0].before, 3);
         assert!(diff.removals[0].inside_body);
+        assert_eq!(diff.touched, uncommitted_changes(&repo.root).unwrap());
     }
 
     #[test]
