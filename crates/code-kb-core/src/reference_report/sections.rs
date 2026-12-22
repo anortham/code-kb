@@ -80,6 +80,7 @@ const ID_TIED_ROUTING: [&str; 4] = [
 const MORE_ROUTE_FAMILIES: [&str; 2] = [".request_mapping.", ".url_pattern."];
 const MAX_HELPER_DEPTH: usize = 4;
 const MAX_CLASS_DEPTH: usize = 8;
+const MAX_DOTNET_FILTER_CANDIDATES: usize = 2_000;
 const LANGUAGE_OF_SQL: &str = "SELECT language FROM symbols WHERE symbol_id = ?1";
 const IMPORT_ROWS_SQL: &str = "SELECT COALESCE(signature, ''),
                 CASE WHEN json_valid(metadata_json)
@@ -3567,6 +3568,55 @@ pub(crate) fn tests_at(
     with_commands(conn, root, &mut load, tests)
 }
 
+/// The current tests that start at the supplied impact locations, with commands only when each
+/// location resolves to one current test and that test has a unique safe command.
+pub(crate) fn selection_tests_at(
+    conn: &Connection,
+    root: &Path,
+    places: &[(String, usize)],
+) -> Result<Vec<CallingTest>, QueryError> {
+    debug_assert!(places.len() <= 200);
+    let mut load = test_symbol_loader(conn)?;
+    let mut starting = conn.prepare(
+        "SELECT symbol_id FROM symbols
+         WHERE path IN (?1, ?3) AND start_line = ?2
+         ORDER BY kind NOT IN ('function', 'method'), symbol_id",
+    )?;
+    let mut seen_places = HashSet::new();
+    let mut seen_tests = HashSet::new();
+    let mut selected = Vec::new();
+    for (path, line) in places {
+        let path = path.replace('\\', "/");
+        if !seen_places.insert((path.clone(), *line)) {
+            continue;
+        }
+        let backslashed = path.replace('/', "\\");
+        let ids = starting
+            .query_map(params![path, *line as i64, backslashed], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tests = Vec::new();
+        for id in ids {
+            let Some(test) = test_of(&mut load, &id)? else {
+                continue;
+            };
+            if test.id != id
+                || !TestSymbol::is_callable(&test.kind)
+                || test.path != path
+                || test.line != *line
+                || !seen_tests.insert(test.id.clone())
+            {
+                continue;
+            }
+            tests.push(test);
+        }
+        let ambiguous = tests.len() > 1;
+        selected.extend(tests.into_iter().map(|test| (test, ambiguous)));
+    }
+    selection_with_commands(conn, root, &mut load, selected)
+}
+
 /// The tests that own a proven or likely site of `target`, by path and line, each with the
 /// command that runs it. Each caller is loaded once, and each marker folder is read once.
 fn calling_tests(
@@ -3614,32 +3664,7 @@ fn with_commands(
     let mut bases = TestCaseBases::new(conn)?;
     let mut rows = Vec::with_capacity(tests.len());
     for (test, name_only) in tests {
-        let (groups, outermost) = test_groups(load, &test)?;
-        let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-        let chain = class_chain(load, outermost.as_ref().unwrap_or(&test))?;
-        let mut classes = Vec::with_capacity(chain.classes.len());
-        for class in &chain.classes {
-            classes.push(TestClass {
-                name: &class.name,
-                test_case: test.language == "python" && bases.derives(&class.id)?,
-            });
-        }
-        let module = match (&test.parent_id, test.parent_kind.as_deref()) {
-            (Some(parent), Some("module" | "namespace")) => {
-                load_test_symbol(load, parent)?.map(|module| module.name)
-            }
-            _ => None,
-        };
-        let command = finder.command(&TestSpec {
-            language: &test.language,
-            kind: &test.kind,
-            path: &test.path,
-            line: test.line,
-            name: &test.name,
-            classes: &classes,
-            module: module.as_deref(),
-            groups: &groups,
-        });
+        let command = test_command(&mut finder, &mut bases, load, &test, false)?;
         rows.push(CallingTest {
             reason: None,
             command,
@@ -3653,13 +3678,496 @@ fn with_commands(
     Ok(rows)
 }
 
+fn selection_with_commands(
+    conn: &Connection,
+    root: &Path,
+    load: &mut rusqlite::Statement,
+    tests: Vec<(TestSymbol, bool)>,
+) -> Result<Vec<CallingTest>, QueryError> {
+    let selected_ids: HashSet<String> = tests.iter().map(|(test, _)| test.id.clone()).collect();
+    let mut finder = CommandFinder::new(root);
+    let mut bases = TestCaseBases::new(conn)?;
+    let mut rows = Vec::with_capacity(tests.len());
+    for (test, ambiguous) in tests {
+        let (command, reason) = if ambiguous {
+            (
+                None,
+                Some("Multiple tests start at this location.".to_string()),
+            )
+        } else {
+            let command = test_command(&mut finder, &mut bases, load, &test, true)?;
+            let reason = command
+                .is_none()
+                .then(|| "No safe test-specific command is known for this runner.".to_string());
+            (command, reason)
+        };
+        rows.push(CallingTest {
+            reason,
+            command,
+            symbol_id: test.id,
+            name: test.name,
+            path: test.path,
+            line: test.line,
+            name_only: false,
+        });
+    }
+    let mut command_collisions = HashSet::new();
+    let mut matching_tests = conn.prepare(
+        "SELECT symbol_id FROM symbols
+         WHERE name = ?1 AND kind IN ('function', 'method')
+         ORDER BY path, start_line, symbol_id LIMIT ?2",
+    )?;
+    for selected in rows.iter().filter(|test| test.command.is_some()) {
+        let matching = matching_tests.query_map(
+            params![selected.name, (MAX_DOTNET_FILTER_CANDIDATES + 1) as i64],
+            |row| row.get::<_, String>(0),
+        )?;
+        for (index, row) in matching.enumerate() {
+            if index >= MAX_DOTNET_FILTER_CANDIDATES {
+                command_collisions.insert(selected.symbol_id.clone());
+                break;
+            }
+            let id = row?;
+            if selected_ids.contains(&id) {
+                continue;
+            }
+            let Some(test) = test_of(load, &id)? else {
+                continue;
+            };
+            if test.id != id {
+                continue;
+            }
+            if test_command(&mut finder, &mut bases, load, &test, true)?.as_deref()
+                == selected.command.as_deref()
+            {
+                command_collisions.insert(selected.symbol_id.clone());
+                break;
+            }
+        }
+    }
+    for selected in rows.iter().filter(|test| test.command.is_some()) {
+        let Some(test) = load_test_symbol(load, &selected.symbol_id)? else {
+            continue;
+        };
+        if !matches!(test.language.as_str(), "csharp" | "fsharp" | "vbnet") {
+            continue;
+        }
+        let Some(project) = finder.dotnet_project_path(&test.path) else {
+            command_collisions.insert(selected.symbol_id.clone());
+            continue;
+        };
+        let Some(filter) = dotnet_test_name_for(load, &test)? else {
+            command_collisions.insert(selected.symbol_id.clone());
+            continue;
+        };
+        if !dotnet_filter_is_unique(conn, load, &mut finder, &project, &filter, &test.id)? {
+            command_collisions.insert(selected.symbol_id.clone());
+        }
+    }
+    let mut command_counts = HashMap::new();
+    for test in &rows {
+        if let Some(command) = &test.command {
+            *command_counts.entry(command.clone()).or_insert(0usize) += 1;
+        }
+    }
+    for test in &mut rows {
+        if command_collisions.contains(&test.symbol_id)
+            || test
+                .command
+                .as_deref()
+                .is_some_and(|command| command_counts.get(command).is_some_and(|count| *count > 1))
+        {
+            test.command = None;
+            test.reason = Some("Multiple tests may run through this runner command.".to_string());
+        }
+    }
+    Ok(rows)
+}
+
+fn test_command(
+    finder: &mut CommandFinder,
+    bases: &mut TestCaseBases,
+    load: &mut rusqlite::Statement,
+    test: &TestSymbol,
+    selection: bool,
+) -> Result<Option<String>, QueryError> {
+    let (groups, outermost) = test_groups(load, test)?;
+    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+    let chain = class_chain(load, outermost.as_ref().unwrap_or(test))?;
+    let mut classes = Vec::with_capacity(chain.classes.len());
+    for class in &chain.classes {
+        classes.push(TestClass {
+            name: &class.name,
+            test_case: test.language == "python" && bases.derives(&class.id)?,
+        });
+    }
+    let module = match (&test.parent_id, test.parent_kind.as_deref()) {
+        (Some(parent), Some("module" | "namespace")) => {
+            load_test_symbol(load, parent)?.map(|module| module.name)
+        }
+        _ => None,
+    };
+    let spec = TestSpec {
+        language: &test.language,
+        kind: &test.kind,
+        path: &test.path,
+        line: test.line,
+        name: &test.name,
+        classes: &classes,
+        module: module.as_deref(),
+        groups: &groups,
+    };
+    if selection {
+        let fully_qualified_name = dotnet_test_name(load, test, &classes)?;
+        Ok(finder.selection_command(&spec, fully_qualified_name.as_deref()))
+    } else {
+        Ok(finder.command(&spec))
+    }
+}
+
+fn dotnet_test_name_for(
+    load: &mut rusqlite::Statement,
+    test: &TestSymbol,
+) -> Result<Option<String>, QueryError> {
+    let chain = class_chain(load, test)?;
+    let classes: Vec<TestClass<'_>> = chain
+        .classes
+        .iter()
+        .map(|class| TestClass {
+            name: &class.name,
+            test_case: false,
+        })
+        .collect();
+    dotnet_test_name(load, test, &classes)
+}
+
+fn dotnet_filter_is_unique(
+    conn: &Connection,
+    load: &mut rusqlite::Statement,
+    finder: &mut CommandFinder,
+    project: &str,
+    filter: &str,
+    selected_id: &str,
+) -> Result<bool, QueryError> {
+    let project_dir = project
+        .rsplit_once('/')
+        .map_or("", |(directory, _)| directory);
+    let method = filter.rsplit('.').next().unwrap_or(filter);
+    if method.is_empty() {
+        return Ok(false);
+    }
+    let escaped = method
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let method_prefix = format!("{escaped}%");
+    let quoted_prefix = format!("``{escaped}%");
+    if project_dir.is_empty() {
+        let mut statement = conn.prepare(
+            "SELECT symbol_id FROM symbols
+             WHERE kind IN ('function', 'method')
+               AND (name LIKE ?1 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\')
+             ORDER BY path, start_line, symbol_id LIMIT ?3",
+        )?;
+        let mut rows = statement.query(params![
+            method_prefix,
+            quoted_prefix,
+            (MAX_DOTNET_FILTER_CANDIDATES + 1) as i64
+        ])?;
+        dotnet_candidate_rows_are_unique(&mut rows, load, finder, project, filter, selected_id)
+    } else {
+        let prefix = format!("{project_dir}/");
+        let Some(upper) = path_prefix_upper_bound(&prefix) else {
+            return Ok(false);
+        };
+        let mut statement = conn.prepare(
+            "SELECT symbol_id FROM symbols
+             WHERE kind IN ('function', 'method')
+               AND path >= ?1 AND path < ?2
+               AND (name LIKE ?3 ESCAPE '\\' OR name LIKE ?4 ESCAPE '\\')
+             ORDER BY path, start_line, symbol_id LIMIT ?5",
+        )?;
+        let mut rows = statement.query(params![
+            prefix,
+            upper,
+            method_prefix,
+            quoted_prefix,
+            (MAX_DOTNET_FILTER_CANDIDATES + 1) as i64
+        ])?;
+        dotnet_candidate_rows_are_unique(&mut rows, load, finder, project, filter, selected_id)
+    }
+}
+
+fn dotnet_candidate_rows_are_unique(
+    rows: &mut rusqlite::Rows<'_>,
+    load: &mut rusqlite::Statement,
+    finder: &mut CommandFinder,
+    project: &str,
+    filter: &str,
+    selected_id: &str,
+) -> Result<bool, QueryError> {
+    let mut checked = 0usize;
+    let filter = filter.to_lowercase();
+    while let Some(row) = rows.next()? {
+        checked += 1;
+        if checked > MAX_DOTNET_FILTER_CANDIDATES {
+            return Ok(false);
+        }
+        let id: String = row.get(0)?;
+        if id == selected_id {
+            continue;
+        }
+        let Some(candidate) = test_of(load, &id)? else {
+            continue;
+        };
+        if candidate.id != id {
+            continue;
+        }
+        if finder.dotnet_project_path(&candidate.path).as_deref() != Some(project) {
+            continue;
+        }
+        let Some(candidate_name) = dotnet_test_name_for(load, &candidate)? else {
+            return Ok(false);
+        };
+        if candidate_name.to_lowercase().contains(&filter) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn path_prefix_upper_bound(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    for index in (0..chars.len()).rev() {
+        let code = u32::from(chars[index]);
+        let next = if code == 0xD7FF { 0xE000 } else { code + 1 };
+        if let Some(character) = char::from_u32(next) {
+            chars.truncate(index + 1);
+            chars[index] = character;
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
+}
+
+fn dotnet_test_name(
+    load: &mut rusqlite::Statement,
+    test: &TestSymbol,
+    classes: &[TestClass<'_>],
+) -> Result<Option<String>, QueryError> {
+    if !matches!(test.language.as_str(), "csharp" | "fsharp" | "vbnet") {
+        return Ok(None);
+    }
+    let mut modules = Vec::new();
+    let mut parent = test.parent_id.clone();
+    let mut seen = HashSet::new();
+    for _ in 0..=MAX_CLASS_DEPTH {
+        let Some(id) = parent.take() else {
+            break;
+        };
+        if !seen.insert(id.clone()) {
+            return Ok(None);
+        }
+        let Some(owner) = load_test_symbol(load, &id)? else {
+            return Ok(None);
+        };
+        if matches!(owner.kind.as_str(), "module" | "namespace") {
+            modules.push(owner.name.clone());
+        }
+        parent = owner.parent_id;
+    }
+    if parent.is_some() {
+        return Ok(None);
+    }
+    modules.reverse();
+    let class_name = classes.split_first().map(|(outer, nested)| {
+        std::iter::once(outer.name)
+            .chain(nested.iter().map(|class| class.name))
+            .collect::<Vec<_>>()
+            .join("+")
+    });
+    let name = test
+        .name
+        .strip_prefix("``")
+        .and_then(|name| name.strip_suffix("``"))
+        .unwrap_or(&test.name);
+    let mut parts = modules;
+    if let Some(class_name) = class_name {
+        parts.push(class_name);
+    } else if test.language == "csharp" {
+        return Ok(None);
+    }
+    parts.push(name.to_string());
+    Ok(Some(parts.join(".")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn selection_connection() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (
+                symbol_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                path TEXT NOT NULL,
+                start_line INTEGER NOT NULL,
+                language TEXT NOT NULL,
+                is_test INTEGER NOT NULL,
+                test_lifecycle INTEGER NOT NULL,
+                parent_symbol_id TEXT,
+                test_container INTEGER NOT NULL
+             );
+             CREATE TABLE relationships (
+                from_symbol_id TEXT,
+                to_symbol_id TEXT,
+                kind TEXT
+             );
+             CREATE TABLE pending_relationships (
+                from_symbol_id TEXT,
+                target_terminal_name TEXT,
+                kind TEXT
+             );",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn insert_selection_test(conn: &Connection, id: &str, name: &str, path: &str, line: usize) {
+        conn.execute(
+            "INSERT INTO symbols
+             (symbol_id, name, kind, path, start_line, language, is_test,
+              test_lifecycle, parent_symbol_id, test_container)
+             VALUES (?1, ?2, 'function', ?3, ?4, 'rust', 1, 0, NULL, 0)",
+            params![id, name, path, line as i64],
+        )
+        .unwrap();
+    }
+
+    fn insert_python_selection_test(
+        conn: &Connection,
+        id: &str,
+        name: &str,
+        path: &str,
+        line: usize,
+    ) {
+        conn.execute(
+            "INSERT INTO symbols
+             (symbol_id, name, kind, path, start_line, language, is_test,
+              test_lifecycle, parent_symbol_id, test_container)
+             VALUES (?1, ?2, 'function', ?3, ?4, 'python', 1, 0, NULL, 0)",
+            params![id, name, path, line as i64],
+        )
+        .unwrap();
+    }
+
+    fn dotnet_selection_with_competitor(folder: &str, competitor_is_test: bool) -> CallingTest {
+        let conn = selection_connection();
+        let project = crate::safe_tempdir();
+        for path in ["app/Tests.csproj", "decoy/Other.Tests.csproj"] {
+            std::fs::create_dir_all(project.path().join(path).parent().unwrap()).unwrap();
+            std::fs::write(project.path().join(path),
+                "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>").unwrap();
+        }
+        for (id, dir, method, line, is_test) in [
+            ("selected", "app", "Checks", 3, true),
+            ("other", folder, "ChecksLong", 7, competitor_is_test),
+        ] {
+            let path = format!("{dir}/tests/Foo.cs");
+            conn.execute(
+                "INSERT INTO symbols
+                 (symbol_id, name, kind, path, start_line, language, is_test,
+                  test_lifecycle, parent_symbol_id, test_container)
+                 VALUES (?1 || '_ns', 'Demo', 'namespace', ?2, 1, 'csharp', 0, 0, NULL, 0),
+                        (?1 || '_owner', 'FooTests', 'class', ?2, 2, 'csharp', 0, 0, ?1 || '_ns', 0),
+                        (?1, ?3, 'method', ?2, ?4, 'csharp', ?5, 0, ?1 || '_owner', 0)",
+                params![id,path,method,line,is_test],
+            ).unwrap();
+        }
+        let mut tests = selection_tests_at(
+            &conn,
+            project.path(),
+            &[("app/tests/Foo.cs".to_string(), 3)],
+        )
+        .unwrap();
+        assert_eq!(tests.len(), 1);
+        tests.pop().unwrap()
+    }
+
     fn builds(line: &str, name: &str, language: BracedLanguage) -> bool {
         let column = line.find(name).unwrap();
         opens_a_literal(line, 0, column, name, language)
+    }
+
+    #[test]
+    fn selection_tests_keep_distinct_tests_at_one_location_commandless() {
+        let conn = selection_connection();
+        insert_selection_test(&conn, "a", "test_alpha", "tests/test_unit.rs", 4);
+        insert_selection_test(&conn, "b", "test_beta", "tests/test_unit.rs", 4);
+        let project = crate::safe_tempdir();
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let tests = selection_tests_at(
+            &conn,
+            project.path(),
+            &[("tests/test_unit.rs".to_string(), 4)],
+        )
+        .unwrap();
+
+        assert_eq!(tests.len(), 2);
+        assert!(tests.iter().all(|test| test.command.is_none()));
+        assert!(tests.iter().all(|test| test.reason.is_some()));
+    }
+
+    #[test]
+    fn selection_tests_find_duplicate_commands_outside_the_selected_places() {
+        let conn = selection_connection();
+        insert_python_selection_test(&conn, "a", "test_same", "tests/test_unit.py", 3);
+        insert_python_selection_test(&conn, "b", "test_same", "tests/test_unit.py", 7);
+
+        let tests = selection_tests_at(
+            &conn,
+            Path::new("."),
+            &[("tests/test_unit.py".to_string(), 3)],
+        )
+        .unwrap();
+
+        assert_eq!(tests.len(), 1);
+        assert!(tests[0].command.is_none());
+        assert!(tests[0].reason.is_some());
+    }
+
+    #[test]
+    fn dotnet_selection_ignores_prefix_matches_in_a_different_project() {
+        let test = dotnet_selection_with_competitor("decoy", true);
+        assert_eq!(
+            test.command.as_deref(),
+            Some(
+                r#"dotnet test app/Tests.csproj --filter "FullyQualifiedName~Demo.FooTests.Checks""#
+            )
+        );
+    }
+
+    #[test]
+    fn dotnet_selection_suppresses_same_project_fqn_supersets() {
+        let test = dotnet_selection_with_competitor("app", true);
+        assert!(test.command.is_none());
+        assert!(test.reason.is_some());
+    }
+
+    #[test]
+    fn dotnet_selection_ignores_non_test_helpers_in_the_same_project() {
+        assert!(
+            dotnet_selection_with_competitor("app", false)
+                .command
+                .is_some()
+        );
     }
 
     #[test]

@@ -1499,27 +1499,15 @@ fn discover_blast_radius(
         (None, None) => {
             let mut changes = edit_check::uncommitted_changes(&workspace.root)?;
             changes.retain(|path, _| !crate::workspace::is_hard_excluded(path));
-            let res = queries::compute_blast_radius_for_changes_with_low_signal(
-                conn,
-                &changes,
-                depth,
-                limit,
-                include_low_signal,
-            )?;
-            let targets = queries::diff_targets(conn, &changes)?;
-            let paths: Vec<&str> = changes.keys().map(String::as_str).collect();
-            let languages = queries::languages_under(conn, &paths)?;
-            let res = with_report_tests(
+            return diff_impact(
                 workspace,
                 conn,
-                targets,
                 &changes,
-                res,
                 depth,
                 limit,
                 include_low_signal,
-            )?;
-            return Ok(with_coverage_gap(conn, res, &languages));
+                None,
+            );
         }
     };
 
@@ -1544,6 +1532,39 @@ fn discover_blast_radius(
         limit,
         include_low_signal,
         None,
+    )?;
+    Ok(with_coverage_gap(conn, res, &languages))
+}
+
+pub(crate) fn diff_impact(
+    workspace: &Workspace,
+    conn: &Connection,
+    changes: &BTreeMap<String, Vec<(usize, usize)>>,
+    depth: usize,
+    limit: usize,
+    include_low_signal: bool,
+    evidence: Option<&mut crate::test_selection::EvidenceMap>,
+) -> Result<BlastRadiusResult, OpError> {
+    let res = queries::compute_blast_radius_for_changes_with_low_signal(
+        conn,
+        changes,
+        depth,
+        limit,
+        include_low_signal,
+    )?;
+    let targets = queries::diff_targets(conn, changes)?;
+    let paths: Vec<&str> = changes.keys().map(String::as_str).collect();
+    let languages = queries::languages_under(conn, &paths)?;
+    let res = with_report_tests(
+        workspace,
+        conn,
+        targets,
+        changes,
+        res,
+        depth,
+        limit,
+        include_low_signal,
+        evidence,
     )?;
     Ok(with_coverage_gap(conn, res, &languages))
 }
@@ -1831,6 +1852,7 @@ fn with_report_tests(
     depth: usize,
     limit: usize,
     include_low_signal: bool,
+    mut evidence: Option<&mut crate::test_selection::EvidenceMap>,
 ) -> Result<BlastRadiusResult, OpError> {
     if targets.is_empty() || res.traversal_ceiling_reached || res.likely_tests_truncated {
         return Ok(res);
@@ -1850,6 +1872,9 @@ fn with_report_tests(
             gaps.failed += 1;
             continue;
         };
+        if let Some(map) = &mut evidence {
+            map.record_target(target, changes, &report);
+        }
         gaps.record(&report);
         if report.counts.proven + report.counts.likely > 0 {
             let path = target.path.replace('\\', "/");

@@ -547,7 +547,7 @@ impl McpServer {
                             "type": "integer",
                             "minimum": 0,
                             "maximum": code_kb_core::queries::MAX_RESULT_LIMIT,
-                            "description": "Per section (default: 20)."
+                            "description": "Per section (default: 20; 3 when tests_only is true)."
                         },
                         "offset": {
                             "type": "integer",
@@ -557,6 +557,10 @@ impl McpServer {
                         "include_low_signal": {
                             "type": "boolean",
                             "description": "Include low-signal import, variable, parameter, field, property, module, and namespace impact rows (default: false)."
+                        },
+                        "tests_only": {
+                            "type": "boolean",
+                            "description": "Show runnable tests and commandless test locations for the uncommitted diff (default: false). Cannot be combined with symbol, symbol_id, file, or include_low_signal=true."
                         }
                     }
                 }),
@@ -1297,6 +1301,95 @@ impl McpServer {
                 }
             }
             "blast_radius" | "impact" => {
+                let tests_only = match arguments.get("tests_only") {
+                    None => false,
+                    Some(Value::Bool(value)) => *value,
+                    Some(_) => return CallToolResult::error("tests_only must be a boolean"),
+                };
+                if tests_only {
+                    if [
+                        "symbol_name",
+                        "symbol",
+                        "name",
+                        "target",
+                        "symbol_id",
+                        "file",
+                        "file_path",
+                        "path",
+                    ]
+                    .iter()
+                    .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()))
+                    {
+                        return CallToolResult::error(
+                            "tests_only cannot be combined with a symbol, symbol_id, or file selector",
+                        );
+                    }
+                    match arguments.get("include_low_signal") {
+                        None => {}
+                        Some(Value::Bool(false)) => {}
+                        Some(Value::Bool(true)) => {
+                            return CallToolResult::error(
+                                "tests_only cannot be combined with include_low_signal=true",
+                            );
+                        }
+                        Some(_) => {
+                            return CallToolResult::error(
+                                "include_low_signal must be a boolean when tests_only is true",
+                            );
+                        }
+                    }
+                    let depth = match arguments
+                        .get("depth")
+                        .or_else(|| arguments.get("max_depth"))
+                    {
+                        None => 2,
+                        Some(Value::Number(value)) => {
+                            match value.as_u64().and_then(|depth| usize::try_from(depth).ok()) {
+                                Some(depth) => depth,
+                                None => {
+                                    return CallToolResult::error(
+                                        "depth must be a nonnegative integer representable on this platform",
+                                    );
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            return CallToolResult::error(
+                                "depth must be a nonnegative integer representable on this platform",
+                            );
+                        }
+                    };
+                    let (limit, offset, _) = match result_page(arguments, 3) {
+                        Ok(page) => page,
+                        Err(error) => return error,
+                    };
+                    return match code_kb_core::test_selection::select_diff_tests(
+                        &self.workspace,
+                        &conn,
+                        depth,
+                        offset,
+                        limit,
+                    ) {
+                        Ok(report) => {
+                            let baseline_paths = report
+                                .tests
+                                .iter()
+                                .chain(&report.without_command)
+                                .map(|test| test.path.clone())
+                                .collect();
+                            let logical_count = report
+                                .tests
+                                .len()
+                                .saturating_add(report.without_command.len());
+                            CallToolResult::text(code_kb_core::formatters::format_test_selection(
+                                &report,
+                            ))
+                            .with_logical_result_count(logical_count)
+                            .with_baseline_paths(baseline_paths)
+                        }
+                        Err(error) => CallToolResult::error(error.to_string()),
+                    };
+                }
                 let has_selector = ["symbol_name", "symbol", "name", "target", "symbol_id"]
                     .iter()
                     .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()));

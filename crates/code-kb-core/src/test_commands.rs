@@ -249,6 +249,7 @@ struct Folder {
     python_project_marker: bool,
     dotnet_project_marker: bool,
     dotnet_test_scope: bool,
+    dotnet_projects: Vec<DotnetProject>,
     sbt_scalatest: bool,
     sbt_munit: bool,
     ruby: Option<Ruby>,
@@ -265,6 +266,12 @@ struct Folder {
     busted: Option<bool>,
     testthat: Option<Option<String>>,
     godot: Option<Godot>,
+}
+
+#[derive(Clone)]
+struct DotnetProject {
+    name: String,
+    is_test: bool,
 }
 
 impl Folder {
@@ -305,6 +312,7 @@ impl Folder {
         let cmake = text("CMakeLists.txt");
         let mut dotnet_project_marker = false;
         let mut dotnet_test_scope = false;
+        let mut dotnet_projects = Vec::new();
         let mut rockspec = None;
         let mut ctest_build_dirs = Vec::new();
         let mut gemspec_test_unit = false;
@@ -332,14 +340,18 @@ impl Folder {
                 dotnet_test_scope = true;
             } else if is_dotnet_project_marker(&name) {
                 dotnet_project_marker = true;
-                if !dotnet_test_scope
-                    && fs::read_to_string(entry.path())
-                        .is_ok_and(|source| is_dotnet_test_project(&source))
-                {
+                let source = fs::read_to_string(entry.path()).ok();
+                let is_test = source.as_deref().is_some_and(is_dotnet_test_project);
+                dotnet_projects.push(DotnetProject {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    is_test,
+                });
+                if is_test {
                     dotnet_test_scope = true;
                 }
             }
         }
+        dotnet_projects.sort_by(|a, b| a.name.cmp(&b.name));
         let gemfile = text("Gemfile");
         let rails = has("bin/rails");
         let rakefile = text("Rakefile");
@@ -426,6 +438,7 @@ impl Folder {
             python_project_marker,
             dotnet_project_marker,
             dotnet_test_scope,
+            dotnet_projects,
             sbt_scalatest: build_sbt
                 .as_deref()
                 .is_some_and(|text| text.contains("scalatest")),
@@ -1224,6 +1237,83 @@ impl CommandFinder {
             "bash" => bats(test),
             "gdscript" => self.godot(test),
             _ => None,
+        }
+    }
+
+    pub(crate) fn selection_command(
+        &mut self,
+        test: &TestSpec,
+        fully_qualified_name: Option<&str>,
+    ) -> Option<String> {
+        if matches!(test.language, "csharp" | "fsharp" | "vbnet") {
+            let project = self.dotnet_project_path(test.path)?;
+            let name = fully_qualified_name?;
+            if name.contains(['\\', '"', '|', '&', '!', '(', ')', '=', '~'])
+                || name.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let project = if project.starts_with('-') {
+                format!("./{project}")
+            } else {
+                project
+            };
+            return Some(format!(
+                "dotnet test {} --filter \"FullyQualifiedName~{}\"",
+                shell_word(&project),
+                double_quoted(name)
+            ));
+        }
+
+        let command = self.command(test)?;
+        let broad = match test.language {
+            "gdscript" => !command.contains("-gunit_test_name="),
+            "java" | "kotlin" | "scala" => {
+                command.contains("testOnly")
+                    && !command.contains("--tests=")
+                    && !command.contains(" -z ")
+            }
+            "c" => {
+                command.contains("ctest --test-dir")
+                    && !command.contains("CMOCKA_TEST_FILTER=")
+                    && !command.contains("CK_RUN_CASE=")
+            }
+            "cpp" => command.contains(" -R '/"),
+            _ => false,
+        };
+        (!broad).then_some(command)
+    }
+
+    pub(crate) fn dotnet_project_path(&mut self, path: &str) -> Option<String> {
+        if path.is_empty()
+            || path.starts_with('/')
+            || path.contains('\\')
+            || path
+                .split('/')
+                .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
+        {
+            return None;
+        }
+        let mut dir = parent_dir(path);
+        loop {
+            let projects = self.folder(dir).dotnet_projects.clone();
+            if !projects.is_empty() {
+                let [project] = projects.as_slice() else {
+                    return None;
+                };
+                if !project.is_test {
+                    return None;
+                }
+                return Some(if dir.is_empty() {
+                    project.name.clone()
+                } else {
+                    format!("{dir}/{}", project.name)
+                });
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = parent_dir(dir);
         }
     }
 
@@ -3238,6 +3328,87 @@ mod tests {
         );
         assert_eq!(
             command(&empty, "csharp", "T/FooTests.cs", "Checks", None),
+            None
+        );
+    }
+
+    #[test]
+    fn selected_dotnet_commands_are_scoped_to_one_test_project_and_qualified_name() {
+        let nested = project(&[
+            (
+                "app/Tests.csproj",
+                "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            ),
+            (
+                "decoy/Other.Tests.csproj",
+                "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            ),
+        ]);
+        let classes = [TestClass {
+            name: "FooTests",
+            test_case: false,
+        }];
+        let spec = TestSpec {
+            language: "csharp",
+            kind: "method",
+            path: "app/FooTests.cs",
+            line: 3,
+            name: "Checks",
+            classes: &classes,
+            module: Some("Demo"),
+            groups: &[],
+        };
+
+        assert_eq!(
+            CommandFinder::new(nested.path())
+                .selection_command(&spec, Some("Demo.FooTests.Checks"))
+                .as_deref(),
+            Some(
+                "dotnet test app/Tests.csproj --filter \"FullyQualifiedName~Demo.FooTests.Checks\""
+            )
+        );
+
+        let ambiguous = project(&[
+            (
+                "tests/One.csproj",
+                "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            ),
+            (
+                "tests/Two.csproj",
+                "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            ),
+        ]);
+        assert_eq!(
+            CommandFinder::new(ambiguous.path()).selection_command(
+                &TestSpec {
+                    path: "tests/FooTests.cs",
+                    ..spec
+                },
+                Some("Demo.FooTests.Checks")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn selected_commands_leave_suite_and_file_wide_runners_commandless() {
+        let godot = project(&[
+            ("project.godot", ""),
+            ("addons/gdUnit4/runtest.sh", ""),
+            ("test/test_case.gd", "extends GdUnitTestSuite\n"),
+        ]);
+        let spec = TestSpec {
+            language: "gdscript",
+            kind: "method",
+            path: "test/test_case.gd",
+            line: 2,
+            name: "test_case",
+            classes: &[],
+            module: None,
+            groups: &[],
+        };
+        assert_eq!(
+            CommandFinder::new(godot.path()).selection_command(&spec, None),
             None
         );
     }

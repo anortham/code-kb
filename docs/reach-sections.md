@@ -303,7 +303,16 @@ test: pytest does not collect it, and julie names a Go `t.Run` closure by its la
 `go test -run` cannot select alone. A helper folds into the test around it. A class defined
 inside a function is part of that function, so its tests and its other methods fold into the
 function. Setup, teardown, and fixture members are not tests,
-and neither are helpers inside them or the target itself. `CommandFinder` in
+and neither are helpers inside them or the target itself.
+
+For an uncommitted diff, `blast-radius --tests-only` and `blast_radius(tests_only=true)`
+show up to three specific commands and three other test locations by default. The selector
+checks that a genuine test starts at the reported path and line. A helper cannot stand in
+for an enclosing test. Multiple tests at one location, duplicate
+commands, and known suite-wide commands stay commandless. It checks same-name command collisions
+against current test definitions even when they did not use the edited symbol. For .NET, it
+requires one nearest test project, uses the full namespace, nested type, and method name, and
+checks method-name prefixes within that project before returning a substring filter. `CommandFinder` in
 `test_commands.rs` builds the command from marker files under the project root. It reads each
 folder once, never looks above the root, and returns no command for an unknown language or
 runner. A command runs from the project root. When its marker file is in a folder below the

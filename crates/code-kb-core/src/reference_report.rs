@@ -34,7 +34,9 @@ mod sections;
 mod type_names;
 pub(crate) mod variant_names;
 
-pub(crate) use sections::{destructurings, enum_variant_names, tests_at, uses_of_variants};
+pub(crate) use sections::{
+    destructurings, enum_variant_names, selection_tests_at, tests_at, uses_of_variants,
+};
 
 const RESOLVER_ROW_CAP: usize = 5_000;
 const OTHER_DEFINITION_CAP: usize = 12;
