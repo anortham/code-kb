@@ -3,8 +3,13 @@
 import argparse
 import ast
 import json
+import os
+import shlex
+import sqlite3
 import subprocess
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 import selection_replay as trial
@@ -144,6 +149,61 @@ def retrieval(records):
     }
 
 
+def inventory_command(runner, item):
+    project, target, *names = item["id"].split("::")
+    method = item["method"]
+    if runner == "pytest":
+        args = ["pytest", "::".join([target, *names[:-1], method])]
+    elif runner == "node":
+        literal = "".join("\\" + c if c in "\\^$.*+?()[]{}|" else c for c in method)
+        args = ["node", "--test-name-pattern", f"^{literal}$", target]
+    elif runner == "go":
+        args = [
+            "go",
+            "test",
+            "-run",
+            f"^{method}$",
+            "." if target == "." else "./" + target,
+        ]
+    elif runner == "dotnet":
+        args = [
+            "dotnet",
+            "test",
+            project,
+            "--filter",
+            f"FullyQualifiedName~{target}.{method}",
+        ]
+    else:
+        raise ValueError("unsupported control runner")
+    return shlex.join(args)
+
+
+def method_check(case, full, row, ids, withheld):
+    """Require the selector and the source location to identify the very same cases."""
+    trial.require(ids, "no registered identity")
+    source = next((r for r in full["cases"] if r["id"] == ids[0]), None)
+    trial.require(source is not None, "unknown method")
+    trial.require(
+        not any(part.startswith("-") for part in PurePosixPath(row["path"]).parts),
+        "unsafe option path",
+    )
+    command = (
+        inventory_command(case["runner"], source) if withheld is None else withheld
+    )
+    trial.require(all(c.isprintable() for c in command), "unsafe command text")
+    trial.require(
+        all(".." not in PurePosixPath(arg).parts for arg in shlex.split(command)),
+        "command escapes project",
+    )
+    resolved = trial.resolve(dict(row, command=command), case, full)
+    trial.require(Counter(resolved) == Counter(ids), "wrong method or parameter set")
+    return {
+        "command": command,
+        "ids": resolved,
+        "origin": "inventory" if withheld is None else "withheld",
+    }
+
+
 def snapshot_records(study, case, variant, reviews):
     key = case["id"] + "-" + variant
     baseline = trial.load(study, "baseline", key)
@@ -227,7 +287,168 @@ def snapshot_records(study, case, variant, reviews):
     return summary, rows
 
 
-def collect(study, out):
+def location(row):
+    return (row["path"], row["line"], row["name"])
+
+
+def decisions(key, frozen, trace):
+    trial.require(trace["case_key"] == key, "wrong trace key")
+    trial.require(trace["report"] == frozen, f"{key} differs from the sealed answer")
+    safety = {}
+    commands = {}
+    displayed = {}
+    gates = {
+        "candidate_before_unsafe_gate": safety,
+        "candidate_before_attribution_gate": commands,
+        "candidate_after_attribution_gate": displayed,
+    }
+    for event in trace["events"]:
+        if event["stage"] != "attribution" or event["decision"] not in gates:
+            continue
+        gate = gates[event["decision"]]
+        identity = location(event["candidate"])
+        trial.require(identity not in gate, "ambiguous trace decision")
+        trial.require("command" in event["details"], "missing command decision")
+        if gate is safety:
+            trial.require(event["outcome"] == "accepted", "unsafe candidate in trace")
+        gate[identity] = event["details"]["command"]
+    trial.require(
+        safety == commands and commands.keys() == displayed.keys(),
+        "missing or inconsistent trace decision",
+    )
+    for row in frozen["tests"] + frozen["without_command"]:
+        identity = location(row)
+        trial.require(
+            identity in displayed and displayed[identity] == row["command"],
+            "trace does not explain displayed command",
+        )
+        if row["command"]:
+            trial.require(row["command"] == commands[identity], "command drift")
+    return commands
+
+
+def attempt(case, full, record, withheld):
+    result = {"key": record["key"], "rank": record["rank"], "withheld": withheld}
+    if record["identity"] != "unique":
+        return result | {"status": record["identity"]}
+    try:
+        check = method_check(case, full, record["row"], record["ids"], withheld)
+    except ValueError as error:
+        return result | {"status": "rejected", "error": str(error)}
+    result.update(check)
+    variant = record["key"].split("-")[1]
+    with trial.snapshot(trial.OUT / "private" / case["id"], variant) as tree:
+        try:
+            actual = trial.run_inventory(tree, case, check["command"])
+        except FileNotFoundError as error:
+            return result | {"status": "unavailable", "error": str(error)}
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            return result | {"status": "runner_error", "error": str(error)}
+    status = "exact" if trial.exact(check["ids"], full, actual) else "different"
+    return result | {"status": status, "actual": actual}
+
+
+def probe_environment(extractor):
+    trial.require(
+        trial.digest(extractor.read_bytes()) == trial.PIN["julie"], "wrong extractor"
+    )
+    return dict(
+        os.environ,
+        JULIE_EXTRACT_BIN=str(extractor),
+        CODE_KB_NO_TELEMETRY="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+
+
+def trace_snapshot(study, out, probe, env, key):
+    frozen = trial.load(study, "s3", key)["retained"]
+    task, variant = key.split("-")
+    path = out / "probes" / (key + ".json")
+    with trial.snapshot(trial.OUT / "private" / task, variant) as tree:
+        original = trial.call(
+            tree,
+            trial.OUT / "bin/s3",
+            "blast-radius",
+            "--tests-only",
+            "--limit",
+            "200",
+            "--json",
+            env=env,
+        )
+        trial.store(out / "original" / path.name, json.loads(original))
+        trial.require(json.loads(original) == frozen, f"{key} frozen binary diverged")
+        trial.call(
+            tree,
+            probe,
+            "test_selection::diagnosis_probe::selection_diagnosis_probe_exports_report_and_trace",
+            "--exact",
+            "--nocapture",
+            env=dict(
+                env,
+                CODE_KB_DIAG_ROOT=str(tree),
+                CODE_KB_DIAG_KEY=key,
+                CODE_KB_DIAG_TRACE=str(path),
+            ),
+        )
+        if variant == "fault":
+            index = (tree / ".code-kb/artifact.db").as_uri() + "?mode=ro"
+            with (
+                closing(sqlite3.connect(index, uri=True)) as source,
+                closing(sqlite3.connect(out / "facts" / (key + ".db"))) as backup,
+            ):
+                source.backup(backup)
+                backup.execute("PRAGMA journal_mode=DELETE")
+    trace = trial.read(path)
+    return trace, decisions(key, frozen, trace)
+
+
+def investigate(study, out, probe, cases, keys):
+    trial.require(probe.is_file(), "missing test-only probe")
+    env = probe_environment(trial.ROOT / ".tools/julie-extract")
+    (out / "probes").mkdir()
+    (out / "facts").mkdir()
+    commands = {}
+    with (
+        ThreadPoolExecutor(max_workers=3) as pool,
+        (out / "trace.jsonl").open("x") as traces,
+    ):
+        for key, (trace, decisions_by_row) in zip(
+            keys,
+            pool.map(lambda key: trace_snapshot(study, out, probe, env, key), keys),
+            strict=True,
+        ):
+            traces.write(trial.encode(trace) + "\n")
+            commands[key] = decisions_by_row
+    by_task = {case["id"]: case for case in cases}
+
+    def run(record):
+        key = record["key"]
+        case = by_task[key.split("-")[0]]
+        full = trial.load(study, "baseline", key)["full"]
+        return attempt(case, full, record, commands[key][location(record["row"])])
+
+    totals = Counter()
+    with (
+        (out / "candidates.jsonl").open() as source,
+        (out / "attempts.jsonl").open("x") as dest,
+        ThreadPoolExecutor(max_workers=3) as pool,
+    ):
+        records = (
+            r
+            for r in map(json.loads, source)
+            if r["stage"] == "s3" and r["list"] == "without_command"
+        )
+        for result in pool.map(run, records):
+            dest.write(trial.encode(result) + "\n")
+            totals[result["status"]] += 1
+    return {
+        "probe_sha256": trial.digest(probe.read_bytes()),
+        "traces": len(commands),
+        "attempts": dict(totals),
+    }
+
+
+def collect(study, out, probe=None):
     trial.require(
         not out.resolve().is_relative_to(study.resolve()),
         "use a separate diagnosis directory",
@@ -262,9 +483,16 @@ def collect(study, out):
                 for row in rows:
                     candidates.write(trial.encode(row) + "\n")
                     totals[row["stage"], row["identity"]] += 1
+    evidence = {}
+    if probe is not None:
+        trial.require(not drift, "cannot probe with environment drift")
+        evidence = investigate(study, out.resolve(), probe.resolve(), cases, keys)
+        validate_archive(study)
+        trial.inputs(trial.OUT / "private", freeze=False)
     trial.store(
         out / "manifest.json",
         {
+            **evidence,
             "locks": LOCKS,
             "snapshots": len(keys),
             "drift": drift,
@@ -274,16 +502,24 @@ def collect(study, out):
             "output": trial.files(out),
         },
     )
-    return {"snapshots": len(keys), "rows": sum(totals.values()), "drift": drift}
+    return {
+        **evidence,
+        "snapshots": len(keys),
+        "rows": sum(totals.values()),
+        "drift": drift,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=trial.OUT / "study")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--probe", type=Path, help="Run the trusted test-only probe and method controls"
+    )
     args = parser.parse_args()
     try:
-        print(json.dumps(collect(args.archive, args.out)))
+        print(json.dumps(collect(args.archive, args.out, args.probe)))
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

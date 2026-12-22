@@ -76,9 +76,9 @@ Use `razorback:executing-plans` for the sequence. When separate workers help, us
 
 **Approach** — Create a new tiny Node project with a direct call, a passing sibling and a failing edit. Compare identical source and diff with and without `scripts.test` set to `node --test`. Make the manifest part of each clean base. Use the unchanged S3 binary. Verify the registered full suite works in both versions.
 
-- [ ] Compare extracted facts, resolved test, link, command, rejection and actual cases. If only the package script changes the outcome, demonstrate whether the same exact selector works on the scriptless copy. Mark that attempt as diagnostic only. Preserve the result if the hypothesis fails.
-- [ ] Pair real CommonJS and ESM uses with comments, a local lookalike, duplicate or nested titles, a competing runner and a nested package with its own boundary. Check escaped names and a file with no trustworthy runner signal. Determine what Julie can actually distinguish. No inference from a filename, text substring or the evaluator's runner label.
-- [ ] Run `python3 -B -m unittest discover -s scripts -p 'test_selection_node_diagnosis.py'`. Record the exact command's result and compare with instrumented membership. Hand off with `parallel-lead-commit`.
+- [x] Compare extracted facts, resolved test, link, command, rejection and actual cases. If only the package script changes the outcome, demonstrate whether the same exact selector works on the scriptless copy. Mark that attempt as diagnostic only. Preserve the result if the hypothesis fails.
+- [x] Pair real CommonJS and ESM uses with comments, a local lookalike, duplicate or nested titles, a competing runner and a nested package with its own boundary. Check escaped names and a file with no trustworthy runner signal. Determine what Julie can actually distinguish. No inference from a filename, text substring or the evaluator's runner label.
+- [x] Run `python3 -B -m unittest discover -s scripts -p 'test_selection_node_diagnosis.py'`. Record the exact command's result and compare with instrumented membership. Hand off with `parallel-lead-commit`.
 
 ### D2 · Trace where identity or evidence disappears
 
