@@ -2,6 +2,8 @@
 
 **Implementation plan · 21 December 2026 · Proposed for review**
 
+> **Trial decision, 22 December UTC.** Keep the released behavior. The [independent test selection trial](../../evals/test-selection/results.md) reproduced 5 of 24 failures within three commands and missed the time and safety requirements. A future trial needs better evidence linking tests to specific operations and a fresh evaluation set. Both warning experiments remain closed. The original proposal follows.
+
 An agent should be able to edit normally, then learn **what changed, which consumer it may have missed, and which test would check that concern**. A routine edit should cost no extra navigation calls. Keep all seven tools available for investigation.
 
 Start with one small win. Removing `[Parameter]` from `RadzenRating.Stars` compiled and broke a real test. Today the agent has to suspect that property and ask for its context. Make the diff surface the evidence on its own.
