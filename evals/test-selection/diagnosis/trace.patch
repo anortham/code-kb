@@ -1,0 +1,3279 @@
+diff --git a/crates/code-kb-core/src/lib.rs b/crates/code-kb-core/src/lib.rs
+--- a/crates/code-kb-core/src/lib.rs
++++ b/crates/code-kb-core/src/lib.rs
+@@ -139,3 +139,89 @@
+
+     tempfile::tempdir().expect("failed to create temporary directory")
+ }
++
++#[cfg(test)]
++pub(crate) mod selection_trace {
++    use serde::Serialize;
++    use serde_json::Value;
++    use std::cell::RefCell;
++
++    #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
++    #[serde(rename_all = "snake_case")]
++    pub(crate) enum Stage {
++        Selection,
++        Impact,
++        Location,
++        Identity,
++        Evidence,
++        Command,
++        Attribution,
++        Ranking,
++        Limit,
++    }
++
++    #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
++    #[serde(rename_all = "snake_case")]
++    pub(crate) enum Outcome {
++        Observed,
++        Accepted,
++        Rejected,
++        Ambiguous,
++        Unproven,
++        Suppressed,
++        Retained,
++        Cut,
++        Completed,
++        Failed,
++    }
++
++    #[derive(Serialize)]
++    pub(crate) struct Candidate {
++        pub(crate) name: String,
++        pub(crate) path: String,
++        pub(crate) line: usize,
++    }
++
++    #[derive(Serialize)]
++    pub(crate) struct Event {
++        pub(crate) sequence: usize,
++        pub(crate) stage: Stage,
++        pub(crate) decision: &'static str,
++        pub(crate) outcome: Outcome,
++        pub(crate) candidate: Option<Candidate>,
++        pub(crate) details: Value,
++    }
++
++    thread_local! {
++        static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
++    }
++
++    pub(crate) fn clear() {
++        EVENTS.with(|events| events.borrow_mut().clear());
++    }
++
++    pub(crate) fn record(
++        stage: Stage,
++        decision: &'static str,
++        outcome: Outcome,
++        candidate: Option<Candidate>,
++        details: Value,
++    ) {
++        EVENTS.with(|events| {
++            let mut events = events.borrow_mut();
++            let sequence = events.len();
++            events.push(Event {
++                sequence,
++                stage,
++                decision,
++                outcome,
++                candidate,
++                details,
++            });
++        });
++    }
++
++    pub(crate) fn take() -> Vec<Event> {
++        EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
++    }
++}
+diff --git a/crates/code-kb-core/src/reference_report/sections.rs b/crates/code-kb-core/src/reference_report/sections.rs
+--- a/crates/code-kb-core/src/reference_report/sections.rs
++++ b/crates/code-kb-core/src/reference_report/sections.rs
+@@ -3328,19 +3328,119 @@
+ /// tests, and neither are helpers inside them.
+ fn test_of(load: &mut rusqlite::Statement, caller: &str) -> Result<Option<TestSymbol>, QueryError> {
+     let mut current = load_test_symbol(load, caller)?;
+-    for _ in 0..=MAX_HELPER_DEPTH {
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Identity,
++        "test_resolution_started",
++        if current.is_some() {
++            crate::selection_trace::Outcome::Observed
++        } else {
++            crate::selection_trace::Outcome::Rejected
++        },
++        None,
++        serde_json::json!({ "caller_symbol_id": caller }),
++    );
++    for depth in 0..=MAX_HELPER_DEPTH {
+         let Some(symbol) = current else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Identity,
++                "test_resolution_missing_parent",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({ "caller_symbol_id": caller, "depth": depth }),
++            );
+             return Ok(None);
+         };
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Identity,
++            "test_resolution_symbol",
++            crate::selection_trace::Outcome::Observed,
++            Some(crate::selection_trace::Candidate {
++                name: symbol.name.clone(),
++                path: symbol.path.clone(),
++                line: symbol.line,
++            }),
++            serde_json::json!({
++                "caller_symbol_id": caller,
++                "symbol_id": symbol.id,
++                "depth": depth,
++                "kind": symbol.kind,
++                "language": symbol.language,
++                "is_test": symbol.is_test,
++                "lifecycle": symbol.lifecycle,
++                "container": symbol.container,
++                "parent_id": symbol.parent_id,
++                "parent_kind": symbol.parent_kind,
++            }),
++        );
+         if symbol.lifecycle {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Identity,
++                "test_resolution_lifecycle_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                Some(crate::selection_trace::Candidate {
++                    name: symbol.name.clone(),
++                    path: symbol.path.clone(),
++                    line: symbol.line,
++                }),
++                serde_json::json!({ "caller_symbol_id": caller, "symbol_id": symbol.id }),
++            );
+             return Ok(None);
+         }
+-        if symbol.reads_as_test() && !in_anonymous_class(load, &symbol)? {
++        let reads_as_test = symbol.reads_as_test();
++        let anonymous_class_member = reads_as_test && in_anonymous_class(load, &symbol)?;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Identity,
++            "test_resolution_test_shape",
++            if reads_as_test && !anonymous_class_member {
++                crate::selection_trace::Outcome::Accepted
++            } else if reads_as_test {
++                crate::selection_trace::Outcome::Rejected
++            } else {
++                crate::selection_trace::Outcome::Observed
++            },
++            Some(crate::selection_trace::Candidate {
++                name: symbol.name.clone(),
++                path: symbol.path.clone(),
++                line: symbol.line,
++            }),
++            serde_json::json!({
++                "caller_symbol_id": caller,
++                "symbol_id": symbol.id,
++                "reads_as_test": reads_as_test,
++                "anonymous_class_member": anonymous_class_member,
++            }),
++        );
++        if reads_as_test && !anonymous_class_member {
+             let holder = if symbol.language == "python" {
+                 class_chain(load, &symbol)?.held_by
+             } else {
+                 None
+             };
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Identity,
++                "test_resolution_holder",
++                if holder.is_some() {
++                    crate::selection_trace::Outcome::Observed
++                } else {
++                    crate::selection_trace::Outcome::Accepted
++                },
++                Some(crate::selection_trace::Candidate {
++                    name: symbol.name.clone(),
++                    path: symbol.path.clone(),
++                    line: symbol.line,
++                }),
++                serde_json::json!({
++                    "caller_symbol_id": caller,
++                    "symbol_id": symbol.id,
++                    "holder_symbol_id": holder,
++                }),
++            );
+             match holder {
+                 Some(function) => {
+                     current = load_test_symbol(load, &function)?;
+@@ -3360,6 +3460,17 @@
+             _ => return Ok(None),
+         };
+     }
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Limit,
++        "test_resolution_depth_limit",
++        crate::selection_trace::Outcome::Cut,
++        None,
++        serde_json::json!({
++            "caller_symbol_id": caller,
++            "maximum_helper_depth": MAX_HELPER_DEPTH,
++        }),
++    );
+     Ok(None)
+ }
+
+@@ -3588,6 +3699,14 @@
+     for (path, line) in places {
+         let path = path.replace('\\', "/");
+         if !seen_places.insert((path.clone(), *line)) {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Location,
++                "duplicate_location",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({ "path": path, "line": line }),
++            );
+             continue;
+         }
+         let backslashed = path.replace('/', "\\");
+@@ -3596,22 +3715,141 @@
+                 row.get::<_, String>(0)
+             })?
+             .collect::<Result<Vec<_>, _>>()?;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Identity,
++            "starting_symbol_rows",
++            if ids.is_empty() {
++                crate::selection_trace::Outcome::Rejected
++            } else {
++                crate::selection_trace::Outcome::Observed
++            },
++            None,
++            serde_json::json!({
++                "path": path,
++                "line": line,
++                "symbol_ids": &ids,
++                "path_variants": [path, backslashed],
++            }),
++        );
+         let mut tests = Vec::new();
+         for id in ids {
+-            let Some(test) = test_of(&mut load, &id)? else {
++            let test = test_of(&mut load, &id)?;
++            let Some(test) = test else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Identity,
++                    "symbol_did_not_resolve_to_test",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": id,
++                        "location": { "path": path, "line": line },
++                    }),
++                );
+                 continue;
+             };
+-            if test.id != id
+-                || !TestSymbol::is_callable(&test.kind)
+-                || test.path != path
+-                || test.line != *line
+-                || !seen_tests.insert(test.id.clone())
+-            {
++            let rejection = if test.id != id {
++                Some("resolved_identity_changed")
++            } else if !TestSymbol::is_callable(&test.kind) {
++                Some("not_callable")
++            } else if test.path != path {
++                Some("path_mismatch")
++            } else if test.line != *line {
++                Some("line_mismatch")
++            } else {
++                None
++            };
++            if let Some(reason) = rejection {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Identity,
++                    "test_identity_rejected",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(crate::selection_trace::Candidate {
++                        name: test.name.clone(),
++                        path: test.path.clone(),
++                        line: test.line,
++                    }),
++                    serde_json::json!({
++                        "symbol_id": test.id,
++                        "starting_symbol_id": id,
++                        "reason": reason,
++                        "kind": test.kind,
++                        "location": { "path": path, "line": line },
++                    }),
++                );
+                 continue;
+             }
++            if !seen_tests.insert(test.id.clone()) {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Identity,
++                    "duplicate_test_identity",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(crate::selection_trace::Candidate {
++                        name: test.name.clone(),
++                        path: test.path.clone(),
++                        line: test.line,
++                    }),
++                    serde_json::json!({
++                        "symbol_id": test.id,
++                        "location": { "path": path, "line": line },
++                    }),
++                );
++                continue;
++            }
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Identity,
++                "test_identity_accepted",
++                crate::selection_trace::Outcome::Accepted,
++                Some(crate::selection_trace::Candidate {
++                    name: test.name.clone(),
++                    path: test.path.clone(),
++                    line: test.line,
++                }),
++                serde_json::json!({
++                    "symbol_id": test.id,
++                    "kind": test.kind,
++                    "language": test.language,
++                    "is_test": test.is_test,
++                    "lifecycle": test.lifecycle,
++                    "container": test.container,
++                    "parent_id": test.parent_id,
++                    "parent_kind": test.parent_kind,
++                }),
++            );
+             tests.push(test);
+         }
+         let ambiguous = tests.len() > 1;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Identity,
++            "location_identity_count",
++            if ambiguous {
++                crate::selection_trace::Outcome::Ambiguous
++            } else if tests.is_empty() {
++                crate::selection_trace::Outcome::Rejected
++            } else {
++                crate::selection_trace::Outcome::Accepted
++            },
++            None,
++            serde_json::json!({
++                "path": path,
++                "line": line,
++                "count": tests.len(),
++                "ambiguous": ambiguous,
++                "tests": tests.iter().map(|test| serde_json::json!({
++                    "symbol_id": test.id,
++                    "name": test.name,
++                    "path": test.path,
++                    "line": test.line,
++                    "kind": test.kind,
++                    "language": test.language,
++                })).collect::<Vec<_>>(),
++            }),
++        );
+         selected.extend(tests.into_iter().map(|test| (test, ambiguous)));
+     }
+     selection_with_commands(conn, root, &mut load, selected)
+@@ -3689,6 +3927,27 @@
+     let mut bases = TestCaseBases::new(conn)?;
+     let mut rows = Vec::with_capacity(tests.len());
+     for (test, ambiguous) in tests {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "command_candidate_received",
++            if ambiguous {
++                crate::selection_trace::Outcome::Ambiguous
++            } else {
++                crate::selection_trace::Outcome::Observed
++            },
++            Some(crate::selection_trace::Candidate {
++                name: test.name.clone(),
++                path: test.path.clone(),
++                line: test.line,
++            }),
++            serde_json::json!({
++                "symbol_id": test.id,
++                "kind": test.kind,
++                "language": test.language,
++                "ambiguous_location": ambiguous,
++            }),
++        );
+         let (command, reason) = if ambiguous {
+             (
+                 None,
+@@ -3701,6 +3960,29 @@
+                 .then(|| "No safe test-specific command is known for this runner.".to_string());
+             (command, reason)
+         };
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "command_build_result",
++            if command.is_some() {
++                crate::selection_trace::Outcome::Accepted
++            } else if ambiguous {
++                crate::selection_trace::Outcome::Ambiguous
++            } else {
++                crate::selection_trace::Outcome::Rejected
++            },
++            Some(crate::selection_trace::Candidate {
++                name: test.name.clone(),
++                path: test.path.clone(),
++                line: test.line,
++            }),
++            serde_json::json!({
++                "symbol_id": test.id,
++                "command": &command,
++                "reason": &reason,
++                "ambiguous_location": ambiguous,
++            }),
++        );
+         rows.push(CallingTest {
+             reason,
+             command,
+@@ -3725,21 +4007,124 @@
+         for (index, row) in matching.enumerate() {
+             if index >= MAX_DOTNET_FILTER_CANDIDATES {
+                 command_collisions.insert(selected.symbol_id.clone());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "command_collision_candidate_limit",
++                    crate::selection_trace::Outcome::Cut,
++                    Some(crate::selection_trace::Candidate {
++                        name: selected.name.clone(),
++                        path: selected.path.clone(),
++                        line: selected.line,
++                    }),
++                    serde_json::json!({
++                        "symbol_id": selected.symbol_id,
++                        "candidate_limit": MAX_DOTNET_FILTER_CANDIDATES,
++                        "command": &selected.command,
++                    }),
++                );
+                 break;
+             }
+             let id = row?;
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "command_collision_symbol_candidate",
++                crate::selection_trace::Outcome::Observed,
++                Some(crate::selection_trace::Candidate {
++                    name: selected.name.clone(),
++                    path: selected.path.clone(),
++                    line: selected.line,
++                }),
++                serde_json::json!({
++                    "selected_symbol_id": selected.symbol_id,
++                    "candidate_symbol_id": id,
++                    "candidate_index": index,
++                    "candidate_limit": MAX_DOTNET_FILTER_CANDIDATES,
++                }),
++            );
+             if selected_ids.contains(&id) {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "command_collision_selected_identity",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(crate::selection_trace::Candidate {
++                        name: selected.name.clone(),
++                        path: selected.path.clone(),
++                        line: selected.line,
++                    }),
++                    serde_json::json!({
++                        "selected_symbol_id": selected.symbol_id,
++                        "candidate_symbol_id": id,
++                        "reason": "already_in_selected_set",
++                    }),
++                );
+                 continue;
+             }
+             let Some(test) = test_of(load, &id)? else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "command_collision_symbol_not_test",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(crate::selection_trace::Candidate {
++                        name: selected.name.clone(),
++                        path: selected.path.clone(),
++                        line: selected.line,
++                    }),
++                    serde_json::json!({
++                        "selected_symbol_id": selected.symbol_id,
++                        "candidate_symbol_id": id,
++                        "reason": "no_test_identity",
++                    }),
++                );
+                 continue;
+             };
+             if test.id != id {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "command_collision_identity_changed",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(crate::selection_trace::Candidate {
++                        name: test.name.clone(),
++                        path: test.path.clone(),
++                        line: test.line,
++                    }),
++                    serde_json::json!({
++                        "selected_symbol_id": selected.symbol_id,
++                        "candidate_symbol_id": id,
++                        "resolved_symbol_id": test.id,
++                    }),
++                );
+                 continue;
+             }
+-            if test_command(&mut finder, &mut bases, load, &test, true)?.as_deref()
+-                == selected.command.as_deref()
+-            {
++            let candidate_command = test_command(&mut finder, &mut bases, load, &test, true)?;
++            let same_command = candidate_command.as_deref() == selected.command.as_deref();
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "command_collision_comparison",
++                if same_command {
++                    crate::selection_trace::Outcome::Suppressed
++                } else {
++                    crate::selection_trace::Outcome::Rejected
++                },
++                Some(crate::selection_trace::Candidate {
++                    name: test.name.clone(),
++                    path: test.path.clone(),
++                    line: test.line,
++                }),
++                serde_json::json!({
++                    "selected_symbol_id": selected.symbol_id,
++                    "selected_command": &selected.command,
++                    "candidate_symbol_id": test.id,
++                    "candidate_command": candidate_command,
++                    "same_command": same_command,
++                }),
++            );
++            if same_command {
+                 command_collisions.insert(selected.symbol_id.clone());
+                 break;
+             }
+@@ -3754,13 +4139,61 @@
+         }
+         let Some(project) = finder.dotnet_project_path(&test.path) else {
+             command_collisions.insert(selected.symbol_id.clone());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "dotnet_project_missing_for_uniqueness_check",
++                crate::selection_trace::Outcome::Suppressed,
++                Some(crate::selection_trace::Candidate {
++                    name: test.name.clone(),
++                    path: test.path.clone(),
++                    line: test.line,
++                }),
++                serde_json::json!({ "symbol_id": test.id }),
++            );
+             continue;
+         };
+         let Some(filter) = dotnet_test_name_for(load, &test)? else {
+             command_collisions.insert(selected.symbol_id.clone());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "dotnet_filter_missing_for_uniqueness_check",
++                crate::selection_trace::Outcome::Suppressed,
++                Some(crate::selection_trace::Candidate {
++                    name: test.name.clone(),
++                    path: test.path.clone(),
++                    line: test.line,
++                }),
++                serde_json::json!({
++                    "symbol_id": test.id,
++                    "project": project,
++                }),
++            );
+             continue;
+         };
+-        if !dotnet_filter_is_unique(conn, load, &mut finder, &project, &filter, &test.id)? {
++        let unique = dotnet_filter_is_unique(conn, load, &mut finder, &project, &filter, &test.id)?;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "dotnet_filter_uniqueness",
++            if unique {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Suppressed
++            },
++            Some(crate::selection_trace::Candidate {
++                name: test.name.clone(),
++                path: test.path.clone(),
++                line: test.line,
++            }),
++            serde_json::json!({
++                "symbol_id": test.id,
++                "project": project,
++                "filter": filter,
++            }),
++        );
++        if !unique {
+             command_collisions.insert(selected.symbol_id.clone());
+         }
+     }
+@@ -3771,15 +4204,60 @@
+         }
+     }
+     for test in &mut rows {
+-        if command_collisions.contains(&test.symbol_id)
+-            || test
+-                .command
+-                .as_deref()
+-                .is_some_and(|command| command_counts.get(command).is_some_and(|count| *count > 1))
+-        {
++        let collision = command_collisions.contains(&test.symbol_id);
++        let count = test
++            .command
++            .as_deref()
++            .and_then(|command| command_counts.get(command).copied())
++            .unwrap_or(0);
++        let duplicate_command = count > 1;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "command_collision_check",
++            if collision || duplicate_command {
++                crate::selection_trace::Outcome::Suppressed
++            } else {
++                crate::selection_trace::Outcome::Retained
++            },
++            Some(crate::selection_trace::Candidate {
++                name: test.name.clone(),
++                path: test.path.clone(),
++                line: test.line,
++            }),
++            serde_json::json!({
++                "symbol_id": test.symbol_id,
++                "command_before": &test.command,
++                "reason_before": &test.reason,
++                "collision": collision,
++                "matching_command_count": count,
++                "duplicate_command": duplicate_command,
++            }),
++        );
++        if collision || duplicate_command {
+             test.command = None;
+             test.reason = Some("Multiple tests may run through this runner command.".to_string());
+         }
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "command_after_collision_gate",
++            if test.command.is_some() {
++                crate::selection_trace::Outcome::Retained
++            } else {
++                crate::selection_trace::Outcome::Suppressed
++            },
++            Some(crate::selection_trace::Candidate {
++                name: test.name.clone(),
++                path: test.path.clone(),
++                line: test.line,
++            }),
++            serde_json::json!({
++                "symbol_id": test.symbol_id,
++                "command": &test.command,
++                "reason": &test.reason,
++            }),
++        );
+     }
+     Ok(rows)
+ }
+@@ -3817,12 +4295,46 @@
+         module: module.as_deref(),
+         groups: &groups,
+     };
+-    if selection {
+-        let fully_qualified_name = dotnet_test_name(load, test, &classes)?;
+-        Ok(finder.selection_command(&spec, fully_qualified_name.as_deref()))
++    let fully_qualified_name = if selection {
++        dotnet_test_name(load, test, &classes)?
+     } else {
+-        Ok(finder.command(&spec))
+-    }
++        None
++    };
++    let command = if selection {
++        finder.selection_command(&spec, fully_qualified_name.as_deref())
++    } else {
++        finder.command(&spec)
++    };
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Command,
++        "test_command_result",
++        if command.is_some() {
++            crate::selection_trace::Outcome::Accepted
++        } else {
++            crate::selection_trace::Outcome::Rejected
++        },
++        Some(crate::selection_trace::Candidate {
++            name: test.name.clone(),
++            path: test.path.clone(),
++            line: test.line,
++        }),
++        serde_json::json!({
++            "symbol_id": test.id,
++            "language": test.language,
++            "kind": test.kind,
++            "selection": selection,
++            "classes": classes.iter().map(|class| serde_json::json!({
++                "name": class.name,
++                "test_case": class.test_case,
++            })).collect::<Vec<_>>(),
++            "module": module,
++            "groups": groups,
++            "fully_qualified_name": fully_qualified_name,
++            "command": command,
++        }),
++    );
++    Ok(command)
+ }
+
+ fn dotnet_test_name_for(
+diff --git a/crates/code-kb-core/src/test_commands.rs b/crates/code-kb-core/src/test_commands.rs
+--- a/crates/code-kb-core/src/test_commands.rs
++++ b/crates/code-kb-core/src/test_commands.rs
+@@ -111,6 +111,25 @@
+     Jvm,
+     Python,
+     Dotnet,
++}
++
++#[cfg(test)]
++fn trace_candidate(test: &TestSpec<'_>) -> crate::selection_trace::Candidate {
++    crate::selection_trace::Candidate {
++        name: test.name.to_string(),
++        path: test.path.to_string(),
++        line: test.line,
++    }
++}
++
++#[cfg(test)]
++fn runner_name(runner: Runner) -> &'static str {
++    match runner {
++        Runner::Vitest => "vitest",
++        Runner::Jest => "jest",
++        Runner::Mocha => "mocha",
++        Runner::NodeTest => "node_test",
++    }
+ }
+
+ impl TestFamily {
+@@ -394,16 +413,56 @@
+         let zig = text("build.zig").map(|build| ZigBuild {
+             filter_option: build.contains("\"test-filter\"") && build.contains("step(\"test\""),
+         });
++        let package_json = text("package.json").map(|text| {
++            let runner = runner(&text);
++            let has_test_script = has_test_script(&text);
++            #[cfg(test)]
++            {
++                let json = serde_json::from_str::<serde_json::Value>(&text).ok();
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "package_runner_evidence",
++                    if runner.is_some() {
++                        crate::selection_trace::Outcome::Accepted
++                    } else {
++                        crate::selection_trace::Outcome::Rejected
++                    },
++                    None,
++                    serde_json::json!({
++                        "directory": dir.to_string_lossy(),
++                        "test_script": json.as_ref()
++                            .and_then(|value| value["scripts"]["test"].as_str()),
++                        "has_test_script": has_test_script,
++                        "dependencies": {
++                            "vitest": json.as_ref().is_some_and(|value| {
++                                value["dependencies"].get("vitest").is_some()
++                                    || value["devDependencies"].get("vitest").is_some()
++                            }),
++                            "jest": json.as_ref().is_some_and(|value| {
++                                value["dependencies"].get("jest").is_some()
++                                    || value["devDependencies"].get("jest").is_some()
++                            }),
++                            "mocha": json.as_ref().is_some_and(|value| {
++                                value["dependencies"].get("mocha").is_some()
++                                    || value["devDependencies"].get("mocha").is_some()
++                            }),
++                        },
++                        "runner": runner.map(runner_name),
++                    }),
++                );
++            }
++            PackageJson {
++                runner,
++                has_test_script,
++            }
++        });
+         Folder {
+             cargo: text("Cargo.toml").map(|toml| Cargo {
+                 package: package_name(&toml),
+                 workspace: has_workspace(&toml),
+             }),
+             go_mod: has("go.mod"),
+-            package_json: text("package.json").map(|json| PackageJson {
+-                runner: runner(&json),
+-                has_test_script: has_test_script(&json),
+-            }),
++            package_json,
+             build: if maven {
+                 Some(Build::Maven)
+             } else if gradle {
+@@ -1179,11 +1238,33 @@
+ /// `::`, so a test in such a folder runs from that folder; a file name with either has no command.
+ fn python(test: &TestSpec) -> Option<String> {
+     if !pytest_collects(test.classes) {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "pytest_collection_rejected",
++            crate::selection_trace::Outcome::Rejected,
++            Some(trace_candidate(test)),
++            serde_json::json!({
++                "classes": test.classes.iter().map(|class| serde_json::json!({
++                    "name": class.name,
++                    "test_case": class.test_case,
++                })).collect::<Vec<_>>(),
++                "reason": "pytest_class_collection_rule",
++            }),
++        );
+         return None;
+     }
+     let breaks_a_node_id = |text: &str| text.contains('[') || text.contains("::");
+     let (dir, file) = test.path.rsplit_once('/').unwrap_or(("", test.path));
+     if breaks_a_node_id(file) {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "pytest_node_id_rejected",
++            crate::selection_trace::Outcome::Rejected,
++            Some(trace_candidate(test)),
++            serde_json::json!({ "file": file, "reason": "file_breaks_node_id" }),
++        );
+         return None;
+     }
+     let (dir, file) = if breaks_a_node_id(dir) {
+@@ -1196,10 +1277,25 @@
+         .iter()
+         .map(|class| format!("{}::", class.name))
+         .collect();
+-    Some(in_folder(
++    #[cfg(test)]
++    let filter = format!("{file}::{classes}{}", test.name);
++    let command = in_folder(
+         dir,
+         format!("pytest {}::{classes}{}", shell_word(file), test.name),
+-    ))
++    );
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Command,
++        "pytest_command_built",
++        crate::selection_trace::Outcome::Accepted,
++        Some(trace_candidate(test)),
++        serde_json::json!({
++            "project_directory": dir,
++            "qualified_filter": filter,
++            "command": command,
++        }),
++    );
++    Some(command)
+ }
+
+ impl CommandFinder {
+@@ -1246,11 +1342,53 @@
+         fully_qualified_name: Option<&str>,
+     ) -> Option<String> {
+         if matches!(test.language, "csharp" | "fsharp" | "vbnet") {
+-            let project = self.dotnet_project_path(test.path)?;
+-            let name = fully_qualified_name?;
+-            if name.contains(['\\', '"', '|', '&', '!', '(', ')', '=', '~'])
+-                || name.chars().any(char::is_control)
+-            {
++            let Some(project) = self.dotnet_project_path(test.path) else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "dotnet_project_resolution",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(trace_candidate(test)),
++                    serde_json::json!({
++                        "symbol_id_filter": fully_qualified_name,
++                        "reason": "no_unique_test_project",
++                    }),
++                );
++                return None;
++            };
++            let Some(name) = fully_qualified_name else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Command,
++                    "dotnet_filter_resolution",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(trace_candidate(test)),
++                    serde_json::json!({
++                        "project": project,
++                        "reason": "no_qualified_test_name",
++                    }),
++                );
++                return None;
++            };
++            let unsafe_filter = name.contains(['\\', '"', '|', '&', '!', '(', ')', '=', '~'])
++                || name.chars().any(char::is_control);
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "dotnet_project_and_filter",
++                if unsafe_filter {
++                    crate::selection_trace::Outcome::Rejected
++                } else {
++                    crate::selection_trace::Outcome::Accepted
++                },
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "project": project,
++                    "fully_qualified_filter": name,
++                    "unsafe_filter": unsafe_filter,
++                }),
++            );
++            if unsafe_filter {
+                 return None;
+             }
+             let project = if project.starts_with('-') {
+@@ -1258,14 +1396,46 @@
+             } else {
+                 project
+             };
+-            return Some(format!(
++            let command = format!(
+                 "dotnet test {} --filter \"FullyQualifiedName~{}\"",
+                 shell_word(&project),
+                 double_quoted(name)
+-            ));
+-        }
+-
+-        let command = self.command(test)?;
++            );
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "dotnet_command_built",
++                crate::selection_trace::Outcome::Accepted,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "project": project,
++                    "fully_qualified_filter": name,
++                    "command": command,
++                }),
++            );
++            return Some(command);
++        }
++
++        let Some(command) = self.command(test) else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "runner_command_unavailable",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "language": test.language,
++                    "kind": test.kind,
++                    "classes": test.classes.iter().map(|class| serde_json::json!({
++                        "name": class.name,
++                        "test_case": class.test_case,
++                    })).collect::<Vec<_>>(),
++                    "module": test.module,
++                    "groups": test.groups,
++                }),
++            );
++            return None;
++        };
+         let broad = match test.language {
+             "gdscript" => !command.contains("-gunit_test_name="),
+             "java" | "kotlin" | "scala" => {
+@@ -1281,6 +1451,30 @@
+             "cpp" => command.contains(" -R '/"),
+             _ => false,
+         };
++        #[cfg(test)]
++        let command_scope = if broad { "broad" } else { "specific" };
++        #[cfg(test)]
++        let selected = (!broad).then_some(command.clone());
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "selection_scope_gate",
++            if broad {
++                crate::selection_trace::Outcome::Suppressed
++            } else {
++                crate::selection_trace::Outcome::Accepted
++            },
++            Some(trace_candidate(test)),
++            serde_json::json!({
++                "language": test.language,
++                "project_root": self.root.to_string_lossy(),
++                "command_before_scope_gate": command,
++                "command_scope": command_scope,
++                "broad": broad,
++                "fully_qualified_filter": fully_qualified_name,
++                "command_after_scope_gate": selected,
++            }),
++        );
+         (!broad).then_some(command)
+     }
+
+@@ -1602,6 +1796,18 @@
+     fn go(&mut self, test: &TestSpec) -> Option<String> {
+         let name = test.name;
+         if test.kind != "function" || !test.path.ends_with("_test.go") {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "go_test_shape_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "kind": test.kind,
++                    "test_file": test.path.ends_with("_test.go"),
++                    "reason": "go_test_requires_function_in_test_file",
++                }),
++            );
+             return None;
+         }
+         let selector = if names_go_test(name, "Benchmark") {
+@@ -1612,6 +1818,21 @@
+         {
+             format!("-run '^{name}$'")
+         } else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "go_filter_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "test_name": name,
++                    "test_prefix_match": names_go_test(name, "Test") && name != "TestMain",
++                    "benchmark_prefix_match": names_go_test(name, "Benchmark"),
++                    "fuzz_prefix_match": names_go_test(name, "Fuzz"),
++                    "example_prefix_match": names_go_test(name, "Example"),
++                    "reason": "no_supported_exact_go_test_filter",
++                }),
++            );
+             return None;
+         };
+         let module = self
+@@ -1621,10 +1842,24 @@
+             "" => ".",
+             dir => dir,
+         };
+-        Some(in_folder(
++        let command = in_folder(
+             &module,
+             format!("go test {} {selector}", shell_word(&format!("./{dir}"))),
+-        ))
++        );
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "go_command_built",
++            crate::selection_trace::Outcome::Accepted,
++            Some(trace_candidate(test)),
++            serde_json::json!({
++                "nearest_go_module_directory": module,
++                "package_argument": format!("./{dir}"),
++                "qualified_filter": selector,
++                "command": command,
++            }),
++        );
++        Some(command)
+     }
+
+     /// Whether the example that starts on `test.line` ends in an `// Output:` comment. `go test`
+@@ -1649,12 +1884,42 @@
+     }
+
+     fn script(&mut self, test: &TestSpec) -> Option<String> {
+-        let (dir, package) =
+-            self.nearest(parent_dir(test.path), |folder| folder.package_json.clone())?;
++        let Some((dir, package)) =
++            self.nearest(parent_dir(test.path), |folder| folder.package_json.clone())
++        else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "script_project_not_found",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "searched_from": parent_dir(test.path),
++                    "root": self.root.to_string_lossy(),
++                    "runner": null,
++                }),
++            );
++            return None;
++        };
++        let Some(runner) = package.runner else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Command,
++                "script_runner_not_detected",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(test)),
++                serde_json::json!({
++                    "nearest_package_directory": dir,
++                    "package_has_test_script": package.has_test_script,
++                    "runner": null,
++                }),
++            );
++            return None;
++        };
+         let path = shell_word(relative(&dir, test.path));
+         let parts = literal_parts(test.name);
+         let pattern = || double_quoted(&name_pattern(&parts));
+-        let command = match package.runner? {
++        let command = match runner {
+             Runner::Vitest => format!("npx vitest run {path} -t \"{}\"", pattern()),
+             Runner::Jest => format!("npx jest --runTestsByPath {path} -t \"{}\"", pattern()),
+             Runner::Mocha => match longest_literal(&parts) {
+@@ -1666,7 +1931,25 @@
+                 double_quoted(&format!("^{}$", name_pattern(&parts)))
+             ),
+         };
+-        Some(in_folder(&dir, command))
++        let command = in_folder(&dir, command);
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "script_command_built",
++            crate::selection_trace::Outcome::Accepted,
++            Some(trace_candidate(test)),
++            serde_json::json!({
++                "nearest_package_directory": dir,
++                "runner": runner_name(runner),
++                "package_has_test_script": package.has_test_script,
++                "source_name": test.name,
++                "literal_parts": parts,
++                "qualified_filter": name_pattern(&literal_parts(test.name)),
++                "path_argument": path,
++                "command": command,
++            }),
++        );
++        Some(command)
+     }
+
+     /// A JUnit-style test of Java, Kotlin, or Scala through the nearest Maven, Gradle, or sbt
+diff --git a/crates/code-kb-core/src/test_selection/subjects.rs b/crates/code-kb-core/src/test_selection/subjects.rs
+--- a/crates/code-kb-core/src/test_selection/subjects.rs
++++ b/crates/code-kb-core/src/test_selection/subjects.rs
+@@ -79,6 +79,29 @@
+         let mut inspected = HashSet::new();
+         let mut spans = 0;
+         let has_lifecycle = queries::has_column(conn, "symbols", "test_lifecycle");
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "changed_subject_expansion_started",
++            if has_lifecycle {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Observed
++            },
++            None,
++            serde_json::json!({
++                "valid_changed_paths": valid,
++                "lifecycle_column_available": has_lifecycle,
++                "removed_ranges": self.removed.iter().map(|removal| serde_json::json!({
++                    "path": removal.path,
++                    "old_path": removal.old_path,
++                    "head_line": removal.head_line,
++                    "before": removal.before,
++                    "annotation": removal.annotation,
++                    "inside_body": removal.inside_body,
++                })).collect::<Vec<_>>(),
++            }),
++        );
+         if !has_lifecycle {
+             self.limits
+                 .insert("Fixture metadata was unavailable.".into());
+@@ -88,59 +111,285 @@
+             for h in self.removed.iter().filter(|h| &h.path == path) {
+                 if h.annotation || h.inside_body {
+                     ranges.push((h.before + 1, h.before + 1));
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Evidence,
++                        "removed_span_added",
++                        crate::selection_trace::Outcome::Accepted,
++                        None,
++                        serde_json::json!({
++                            "path": path,
++                            "old_path": h.old_path,
++                            "head_line": h.head_line,
++                            "new_range": [h.before + 1, h.before + 1],
++                            "annotation": h.annotation,
++                            "inside_body": h.inside_body,
++                        }),
++                    );
+                 } else {
+                     self.limits
+                         .insert("A removal could not be tied to a surviving declaration.".into());
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Evidence,
++                        "removed_span_unresolved",
++                        crate::selection_trace::Outcome::Rejected,
++                        None,
++                        serde_json::json!({
++                            "path": path,
++                            "old_path": h.old_path,
++                            "head_line": h.head_line,
++                            "before": h.before,
++                            "annotation": h.annotation,
++                            "inside_body": h.inside_body,
++                        }),
++                    );
+                 }
+             }
+             if ranges.is_empty() {
+                 self.limits
+                     .insert("No verified new lines for part of the diff.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "changed_path_has_no_verified_ranges",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({ "path": path }),
++                );
+             }
+             for (first, last) in ranges {
+                 spans += 1;
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "changed_span_observed",
++                    crate::selection_trace::Outcome::Observed,
++                    None,
++                    serde_json::json!({
++                        "path": path,
++                        "first": first,
++                        "last": last,
++                        "span_index": spans,
++                        "span_limit": MAX_RESULT_LIMIT,
++                    }),
++                );
+                 if spans > MAX_RESULT_LIMIT || budget.expired() {
+                     self.limits.insert(
+                         "Additional edit spans reached the 200-span or three-second limit.".into(),
+                     );
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Limit,
++                        "changed_span_budget_cut",
++                        crate::selection_trace::Outcome::Cut,
++                        None,
++                        serde_json::json!({
++                            "path": path,
++                            "first": first,
++                            "last": last,
++                            "span_index": spans,
++                            "span_limit": MAX_RESULT_LIMIT,
++                            "elapsed_ms": budget.start.elapsed().as_millis(),
++                        }),
++                    );
+                     return Ok(());
+                 }
+                 let candidates = subjects_at(conn, path, first, last, has_lifecycle)?;
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "changed_span_symbols",
++                    if candidates.is_empty() {
++                        crate::selection_trace::Outcome::Rejected
++                    } else {
++                        crate::selection_trace::Outcome::Observed
++                    },
++                    None,
++                    serde_json::json!({
++                        "path": path,
++                        "first": first,
++                        "last": last,
++                        "candidates": candidates.iter().map(|(id, fixture)| serde_json::json!({
++                            "symbol_id": id,
++                            "fixture": fixture,
++                        })).collect::<Vec<_>>(),
++                    }),
++                );
+                 if candidates.len() > MAX_RESULT_LIMIT {
+                     self.limits
+                         .insert("Only 200 declarations were checked in a changed range.".into());
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Limit,
++                        "changed_span_symbol_limit",
++                        crate::selection_trace::Outcome::Cut,
++                        None,
++                        serde_json::json!({
++                            "path": path,
++                            "first": first,
++                            "last": last,
++                            "discovered": candidates.len(),
++                            "retained": MAX_RESULT_LIMIT,
++                        }),
++                    );
+                 }
+                 for (id, fixture) in candidates.into_iter().take(MAX_RESULT_LIMIT) {
+                     if inspected.len() >= MAX_RESULT_LIMIT || budget.expired() {
+                         self.limits.insert(
+                             "Additional declarations reached their row or time limit.".into(),
+                         );
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Limit,
++                            "changed_declaration_budget_cut",
++                            crate::selection_trace::Outcome::Cut,
++                            None,
++                            serde_json::json!({
++                                "symbol_id": id,
++                                "path": path,
++                                "first": first,
++                                "last": last,
++                                "inspected": inspected.len(),
++                                "limit": MAX_RESULT_LIMIT,
++                                "elapsed_ms": budget.start.elapsed().as_millis(),
++                            }),
++                        );
+                         return Ok(());
+                     }
+                     if !inspected.insert(id.clone()) {
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Evidence,
++                            "changed_declaration_duplicate",
++                            crate::selection_trace::Outcome::Rejected,
++                            None,
++                            serde_json::json!({ "symbol_id": id }),
++                        );
+                         continue;
+                     }
+                     let Some(subject) = queries::get_symbol_by_id(conn, &id)? else {
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Evidence,
++                            "changed_declaration_missing",
++                            crate::selection_trace::Outcome::Rejected,
++                            None,
++                            serde_json::json!({ "symbol_id": id }),
++                        );
+                         continue;
+                     };
+                     let Some(change) = self.subject_change(&subject) else {
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Evidence,
++                            "changed_declaration_not_in_change",
++                            crate::selection_trace::Outcome::Rejected,
++                            None,
++                            serde_json::json!({
++                                "symbol_id": id,
++                                "name": subject.name,
++                                "path": subject.path,
++                                "span": [subject.start_line, subject.end_line],
++                            }),
++                        );
+                         continue;
+                     };
+                     if subject.is_test && !fixture || subject.test_container {
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Evidence,
++                            "changed_declaration_filtered",
++                            crate::selection_trace::Outcome::Rejected,
++                            None,
++                            serde_json::json!({
++                                "symbol_id": id,
++                                "name": subject.name,
++                                "kind": subject.kind,
++                                "path": subject.path,
++                                "is_test": subject.is_test,
++                                "fixture": fixture,
++                                "test_container": subject.test_container,
++                            }),
++                        );
+                         continue;
+                     }
+                     if fixture {
+                         if budget.take().is_none() {
+                             self.limits.insert(EXTRA_CUT.into());
++                            #[cfg(test)]
++                            crate::selection_trace::record(
++                                crate::selection_trace::Stage::Limit,
++                                "fixture_consumer_budget_cut",
++                                crate::selection_trace::Outcome::Cut,
++                                None,
++                                serde_json::json!({
++                                    "symbol_id": id,
++                                    "name": subject.name,
++                                    "path": subject.path,
++                                }),
++                            );
+                             return Ok(());
+                         }
++                        #[cfg(test)]
++                        crate::selection_trace::record(
++                            crate::selection_trace::Stage::Evidence,
++                            "fixture_consumer_walk_started",
++                            crate::selection_trace::Outcome::Accepted,
++                            None,
++                            serde_json::json!({
++                                "symbol_id": id,
++                                "name": subject.name,
++                                "path": subject.path,
++                                "change": {
++                                    "path": change.path,
++                                    "line": change.line,
++                                    "side": change.side,
++                                },
++                            }),
++                        );
+                         self.fixture_consumers(conn, &subject, &change, budget)?;
+                         continue;
+                     }
+                     let component = subject.kind == "class" && subject.language == "razor";
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Evidence,
++                        "changed_declaration_subject",
++                        crate::selection_trace::Outcome::Observed,
++                        None,
++                        serde_json::json!({
++                            "symbol_id": id,
++                            "name": subject.name,
++                            "kind": subject.kind,
++                            "language": subject.language,
++                            "path": subject.path,
++                            "span": [subject.start_line, subject.end_line],
++                            "fixture": fixture,
++                            "component": component,
++                            "already_checked": self.checked.contains(&id),
++                            "change": {
++                                "path": change.path,
++                                "line": change.line,
++                                "side": change.side,
++                            },
++                        }),
++                    );
+                     if !component && !self.checked.contains(&id) {
+                         let Some(remaining) = budget.take() else {
+                             self.limits.insert(EXTRA_CUT.into());
++                            #[cfg(test)]
++                            crate::selection_trace::record(
++                                crate::selection_trace::Stage::Limit,
++                                "changed_declaration_report_budget_cut",
++                                crate::selection_trace::Outcome::Cut,
++                                None,
++                                serde_json::json!({
++                                    "symbol_id": id,
++                                    "name": subject.name,
++                                    "path": subject.path,
++                                }),
++                            );
+                             return Ok(());
+                         };
+                         match reporter.report_within(&subject, remaining) {
+@@ -153,16 +402,47 @@
+                             }
+                             Err(_) => {
+                                 self.limits.insert("A changed member lookup failed.".into());
++                                #[cfg(test)]
++                                crate::selection_trace::record(
++                                    crate::selection_trace::Stage::Evidence,
++                                    "changed_subject_report_failed",
++                                    crate::selection_trace::Outcome::Failed,
++                                    None,
++                                    serde_json::json!({
++                                        "symbol_id": id,
++                                        "name": subject.name,
++                                        "path": subject.path,
++                                    }),
++                                );
+                             }
+                         }
+                     }
+-                    if matches!(subject.language.as_str(), "csharp" | "razor")
++                    let owner_check = matches!(subject.language.as_str(), "csharp" | "razor")
+                         && (component
+                             || matches!(
+                                 subject.kind.as_str(),
+                                 "property" | "field" | "method" | "constant"
+-                            ))
+-                    {
++                            ));
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Evidence,
++                        "declaring_owner_check_gate",
++                        if owner_check {
++                            crate::selection_trace::Outcome::Accepted
++                        } else {
++                            crate::selection_trace::Outcome::Rejected
++                        },
++                        None,
++                        serde_json::json!({
++                            "symbol_id": id,
++                            "name": subject.name,
++                            "kind": subject.kind,
++                            "language": subject.language,
++                            "component": component,
++                            "owner_check": owner_check,
++                        }),
++                    );
++                    if owner_check {
+                         self.dotnet_owner(conn, &subject, &change, budget)?;
+                     }
+                 }
+@@ -173,13 +453,56 @@
+
+     fn connect(&mut self, symbol: Symbol, origin: &Link) {
+         let link = origin.through(Binding::Likely);
++        #[cfg(test)]
++        let trace_symbol_id = symbol.symbol_id.clone();
+         if symbol.is_test {
+             self.remember(&symbol.path, symbol.start_line);
+             if self.links.len() < MAX_RESULT_LIMIT || self.links.contains_key(&symbol.symbol_id) {
+                 self.links.entry(symbol.symbol_id).or_default().push(link);
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "test_evidence_connected",
++                    crate::selection_trace::Outcome::Accepted,
++                    Some(crate::selection_trace::Candidate {
++                        name: symbol.name,
++                        path: symbol.path,
++                        line: symbol.start_line,
++                    }),
++                    serde_json::json!({
++                        "symbol_id": trace_symbol_id,
++                        "link": {
++                            "change": {
++                                "path": origin.change.path,
++                                "line": origin.change.line,
++                                "side": origin.change.side,
++                            },
++                            "subject": origin.subject,
++                            "relation": origin.relation,
++                            "origin_binding": origin.binding.label(),
++                            "connected_binding": "likely",
++                            "hops": origin.hops + 1,
++                        },
++                    }),
++                );
+             } else {
+                 self.limits
+                     .insert("Test evidence reached 200 identities.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "test_evidence_capacity_reached",
++                    crate::selection_trace::Outcome::Cut,
++                    Some(crate::selection_trace::Candidate {
++                        name: symbol.name,
++                        path: symbol.path,
++                        line: symbol.start_line,
++                    }),
++                    serde_json::json!({
++                        "symbol_id": trace_symbol_id,
++                        "limit": MAX_RESULT_LIMIT,
++                    }),
++                );
+             }
+         } else if !self.checked.contains(&symbol.symbol_id) {
+             if let Some((_, paths)) = self
+@@ -188,12 +511,69 @@
+                 .find(|(id, _)| id == &symbol.symbol_id)
+             {
+                 paths.push(link);
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_evidence_merged",
++                    crate::selection_trace::Outcome::Accepted,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": symbol.symbol_id,
++                        "name": symbol.name,
++                        "path": symbol.path,
++                        "line": symbol.start_line,
++                    }),
++                );
+             } else if self.pending.len() < MAX_RESULT_LIMIT {
++                #[cfg(test)]
++                let queued_symbol_id = symbol.symbol_id.clone();
+                 self.pending.push_back((symbol.symbol_id, vec![link]));
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_evidence_queued",
++                    crate::selection_trace::Outcome::Accepted,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": queued_symbol_id,
++                        "name": symbol.name,
++                        "path": symbol.path,
++                        "line": symbol.start_line,
++                        "pending_count": self.pending.len(),
++                    }),
++                );
+             } else {
+                 self.limits
+                     .insert("Caller evidence reached 200 locations.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "caller_evidence_capacity_reached",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": symbol.symbol_id,
++                        "name": symbol.name,
++                        "path": symbol.path,
++                        "line": symbol.start_line,
++                        "limit": MAX_RESULT_LIMIT,
++                    }),
++                );
+             }
++        } else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "caller_evidence_already_checked",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "symbol_id": symbol.symbol_id,
++                    "name": symbol.name,
++                    "path": symbol.path,
++                    "line": symbol.start_line,
++                }),
++            );
+         }
+     }
+
+@@ -207,6 +587,18 @@
+         if fixture.language != "python" {
+             self.limits
+                 .insert("Lifecycle links depend on the test runner.".into());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "fixture_consumer_language_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "fixture_symbol_id": fixture.symbol_id,
++                    "fixture_language": fixture.language,
++                    "reason": "lifecycle_links_only_resolved_for_python",
++                }),
++            );
+             return Ok(());
+         }
+         let name = queries::declared_fixture_name(fixture.signature.as_deref().unwrap_or(""))
+@@ -215,6 +607,24 @@
+         let root = path
+             .strip_suffix("conftest.py")
+             .filter(|dir| dir.is_empty() || dir.ends_with('/'));
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "fixture_consumer_lookup_started",
++            crate::selection_trace::Outcome::Observed,
++            None,
++            serde_json::json!({
++                "fixture_symbol_id": fixture.symbol_id,
++                "fixture_name": name,
++                "fixture_path": path,
++                "root_scope": root,
++                "change": {
++                    "path": change.path,
++                    "line": change.line,
++                    "side": change.side,
++                },
++            }),
++        );
+         let mut stmt = conn.prepare(
+             "SELECT DISTINCT t.symbol_id,t.path FROM symbols p JOIN symbols t ON t.symbol_id=p.parent_symbol_id
+              WHERE p.name=?1 AND (p.kind='parameter' OR (p.kind='variable' AND json_valid(p.metadata_json) AND json_extract(p.metadata_json, '$.role')='parameter'))
+@@ -232,15 +642,66 @@
+             if seen > MAX_RESULT_LIMIT || budget.expired() {
+                 self.limits
+                     .insert("Fixture users reached their row or time limit.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "fixture_consumer_row_budget_cut",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "fixture_symbol_id": fixture.symbol_id,
++                        "fixture_name": name,
++                        "seen": seen,
++                        "limit": MAX_RESULT_LIMIT,
++                        "elapsed_ms": budget.start.elapsed().as_millis(),
++                    }),
++                );
+                 break;
+             }
+             let test_path = row.get::<_, String>(1)?;
+-            if shadow.exists(params![name, fixture.symbol_id, test_path, path])? {
++            let has_shadow = shadow.exists(params![name, fixture.symbol_id, test_path, path])?;
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "fixture_user_shadow_check",
++                if has_shadow {
++                    crate::selection_trace::Outcome::Rejected
++                } else {
++                    crate::selection_trace::Outcome::Accepted
++                },
++                None,
++                serde_json::json!({
++                    "fixture_symbol_id": fixture.symbol_id,
++                    "fixture_name": name,
++                    "test_path": test_path,
++                    "candidate_index": seen - 1,
++                    "has_nearer_shadow": has_shadow,
++                }),
++            );
++            if has_shadow {
+                 self.limits
+                     .insert("A nearer fixture may override the edited fixture.".into());
+                 continue;
+             }
+-            if let Some(test) = queries::get_symbol_by_id(conn, &row.get::<_, String>(0)?)? {
++            let test_symbol_id = row.get::<_, String>(0)?;
++            if let Some(test) = queries::get_symbol_by_id(conn, &test_symbol_id)? {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "fixture_test_resolved",
++                    crate::selection_trace::Outcome::Accepted,
++                    Some(crate::selection_trace::Candidate {
++                        name: test.name.clone(),
++                        path: test.path.clone(),
++                        line: test.start_line,
++                    }),
++                    serde_json::json!({
++                        "fixture_symbol_id": fixture.symbol_id,
++                        "fixture_name": name,
++                        "test_symbol_id": test.symbol_id,
++                        "test_path": test.path,
++                    }),
++                );
+                 self.connect(
+                     test,
+                     &Link {
+@@ -250,6 +711,20 @@
+                         binding: Binding::Likely,
+                         hops: 0,
+                     },
++                );
++            } else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "fixture_test_missing",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "fixture_symbol_id": fixture.symbol_id,
++                        "fixture_name": name,
++                        "test_symbol_id": test_symbol_id,
++                        "test_path": test_path,
++                    }),
+                 );
+             }
+         }
+@@ -290,40 +765,150 @@
+         change: &Change,
+         budget: &mut Budget,
+     ) -> Result<(), QueryError> {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "declaring_owner_lookup_started",
++            crate::selection_trace::Outcome::Observed,
++            None,
++            serde_json::json!({
++                "edited_symbol_id": edited.symbol_id,
++                "edited_name": edited.name,
++                "edited_kind": edited.kind,
++                "edited_language": edited.language,
++                "edited_path": edited.path,
++                "change": {
++                    "path": change.path,
++                    "line": change.line,
++                    "side": change.side,
++                },
++            }),
++        );
+         let parent;
+         let owner = if edited.kind == "class" {
+             edited
+         } else {
+             let Some(id) = &edited.parent_symbol_id else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "declaring_owner_missing_parent",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({ "edited_symbol_id": edited.symbol_id }),
++                );
+                 return Ok(());
+             };
+             let Some(symbol) = queries::get_symbol_by_id(conn, id)? else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "declaring_owner_parent_missing",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "edited_symbol_id": edited.symbol_id,
++                        "parent_symbol_id": id,
++                    }),
++                );
+                 return Ok(());
+             };
+             parent = symbol;
+             &parent
+         };
+         if !matches!(owner.kind.as_str(), "class" | "struct" | "record") {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_kind_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "owner_symbol_id": owner.symbol_id,
++                    "owner_kind": owner.kind,
++                }),
++            );
+             return Ok(());
+         }
+         let method = edited.kind == "method";
+         let component = owner.language == "razor" || owner.path.ends_with(".razor.cs");
+         if !component && !method && !matches!(edited.kind.as_str(), "field" | "property") {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_member_kind_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "edited_symbol_id": edited.symbol_id,
++                    "edited_kind": edited.kind,
++                    "owner_symbol_id": owner.symbol_id,
++                    "component": component,
++                }),
++            );
+             return Ok(());
+         }
+         if !queries::call_languages_compatible("csharp", &owner.language) {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_language_rejected",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "owner_symbol_id": owner.symbol_id,
++                    "owner_language": owner.language,
++                }),
++            );
+             return Ok(());
+         }
+         if budget.take().is_none() {
+             self.limits.insert(EXTRA_CUT.into());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Limit,
++                "declaring_owner_budget_cut",
++                crate::selection_trace::Outcome::Cut,
++                None,
++                serde_json::json!({ "owner_symbol_id": owner.symbol_id }),
++            );
+             return Ok(());
+         }
+         if !unique_owner(conn, owner)? {
+             self.limits
+                 .insert("Multiple declaring types could own a test reference.".into());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_ambiguous",
++                crate::selection_trace::Outcome::Ambiguous,
++                None,
++                serde_json::json!({
++                    "owner_symbol_id": owner.symbol_id,
++                    "name": owner.name,
++                    "path": owner.path,
++                    "language": owner.language,
++                }),
++            );
+             return Ok(());
+         }
+         let namespace = namespace_of(conn, owner)?;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "declaring_owner_bound",
++            crate::selection_trace::Outcome::Accepted,
++            None,
++            serde_json::json!({
++                "owner_symbol_id": owner.symbol_id,
++                "name": owner.name,
++                "path": owner.path,
++                "language": owner.language,
++                "namespace": namespace,
++                "component": component,
++                "method": method,
++            }),
++        );
+         if component {
+             self.limits.insert(
+                 "Component use does not establish which rendered behavior a test exercises.".into(),
+@@ -361,16 +946,91 @@
+             if seen > MAX_RESULT_LIMIT || budget.expired() {
+                 self.limits
+                     .insert("Declaring type evidence reached its row or time limit.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "declaring_owner_row_budget_cut",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "owner_symbol_id": owner.symbol_id,
++                        "seen": seen,
++                        "limit": MAX_RESULT_LIMIT,
++                        "elapsed_ms": budget.start.elapsed().as_millis(),
++                    }),
++                );
+                 break;
+             }
+-            let Some(test) = queries::get_symbol_by_id(conn, &row.get::<_, String>(0)?)? else {
++            let symbol_id = row.get::<_, String>(0)?;
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_test_candidate",
++                crate::selection_trace::Outcome::Observed,
++                None,
++                serde_json::json!({
++                    "owner_symbol_id": owner.symbol_id,
++                    "candidate_symbol_id": symbol_id,
++                    "path": row.get::<_, String>(1)?,
++                    "line": row.get::<_, i64>(2)?,
++                    "candidate_index": seen - 1,
++                    "limit": MAX_RESULT_LIMIT,
++                }),
++            );
++            let Some(test) = queries::get_symbol_by_id(conn, &symbol_id)? else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "declaring_owner_test_missing",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "owner_symbol_id": owner.symbol_id,
++                        "candidate_symbol_id": symbol_id,
++                    }),
++                );
+                 continue;
+             };
+             if !in_scope(conn, &test, namespace.as_deref(), owner)? {
+                 self.limits
+                     .insert("The namespace of a declaring type could not be verified.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "declaring_owner_test_out_of_scope",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "owner_symbol_id": owner.symbol_id,
++                        "candidate_symbol_id": test.symbol_id,
++                        "candidate_name": test.name,
++                        "candidate_path": test.path,
++                        "namespace": namespace,
++                    }),
++                );
+                 continue;
+             }
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "declaring_owner_test_in_scope",
++                crate::selection_trace::Outcome::Accepted,
++                Some(crate::selection_trace::Candidate {
++                    name: test.name.clone(),
++                    path: test.path.clone(),
++                    line: test.start_line,
++                }),
++                serde_json::json!({
++                    "owner_symbol_id": owner.symbol_id,
++                    "candidate_symbol_id": test.symbol_id,
++                    "namespace": namespace,
++                    "change": {
++                        "path": change.path,
++                        "line": change.line,
++                        "side": change.side,
++                    },
++                }),
++            );
+             self.connect(
+                 test,
+                 &Link {
+diff --git a/crates/code-kb-core/src/test_selection.rs b/crates/code-kb-core/src/test_selection.rs
+--- a/crates/code-kb-core/src/test_selection.rs
++++ b/crates/code-kb-core/src/test_selection.rs
+@@ -131,6 +131,35 @@
+     }
+ }
+
++#[cfg(test)]
++fn trace_candidate(name: &str, path: &str, line: usize) -> crate::selection_trace::Candidate {
++    crate::selection_trace::Candidate {
++        name: name.to_string(),
++        path: path.to_string(),
++        line,
++    }
++}
++
++#[cfg(test)]
++fn trace_links(links: &[Link]) -> Vec<serde_json::Value> {
++    links
++        .iter()
++        .map(|link| {
++            serde_json::json!({
++                "change": {
++                    "path": link.change.path,
++                    "line": link.change.line,
++                    "side": link.change.side,
++                },
++                "subject": link.subject,
++                "relation": link.relation,
++                "binding": link.binding.label(),
++                "hops": link.hops,
++            })
++        })
++        .collect()
++}
++
+ fn clean_text(value: &str) -> String {
+     value
+         .chars()
+@@ -171,10 +200,46 @@
+         report: &ReferenceReport,
+     ) {
+         let Some(change) = self.subject_change(subject) else {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "target_unmatched_to_change",
++                crate::selection_trace::Outcome::Rejected,
++                None,
++                serde_json::json!({
++                    "symbol_id": subject.symbol_id,
++                    "name": subject.name,
++                    "path": subject.path,
++                    "start_line": subject.start_line,
++                    "end_line": subject.end_line,
++                }),
++            );
+             return;
+         };
+         self.checked.insert(subject.symbol_id.clone());
+         let relation = self.setup_relation(conn, subject);
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "target_report",
++            crate::selection_trace::Outcome::Observed,
++            None,
++            serde_json::json!({
++                "symbol_id": subject.symbol_id,
++                "name": subject.name,
++                "kind": subject.kind,
++                "language": subject.language,
++                "path": subject.path,
++                "span": [subject.start_line, subject.end_line],
++                "change": {
++                    "path": change.path,
++                    "line": change.line,
++                    "side": change.side,
++                },
++                "relation": relation,
++                "report": report,
++            }),
++        );
+         let root = Link {
+             change,
+             subject: subject.name.clone(),
+@@ -186,6 +251,20 @@
+     }
+
+     fn record_report(&mut self, report: &ReferenceReport, origins: &[Link]) {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "reference_report_received",
++            crate::selection_trace::Outcome::Observed,
++            None,
++            serde_json::json!({
++                "target": report.target,
++                "counts": report.counts,
++                "site_count": report.sites.len(),
++                "test_count": report.tests.len(),
++                "origins": trace_links(origins),
++            }),
++        );
+         let mut sites = BTreeMap::new();
+         for site in &report.sites {
+             let binding = match site.label {
+@@ -199,23 +278,67 @@
+             };
+             let id = site.site.from_symbol_id.as_str();
+             if id.is_empty() {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "site_without_identity",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({ "site": site }),
++                );
+                 continue;
+             }
+             if sites.len() >= MAX_RESULT_LIMIT && !sites.contains_key(id) {
+                 self.limits
+                     .insert("Caller evidence reached 200 locations.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "caller_site_identity_limit",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "limit": MAX_RESULT_LIMIT,
++                        "symbol_id": id,
++                        "site": site,
++                    }),
++                );
+                 continue;
+             }
+-            sites
++            let merged = sites
+                 .entry(id)
+                 .and_modify(|b: &mut Binding| *b = (*b).min(binding))
+                 .or_insert(binding);
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "site_binding_recorded",
++                crate::selection_trace::Outcome::Accepted,
++                None,
++                serde_json::json!({
++                    "symbol_id": id,
++                    "site": site,
++                    "binding": binding.label(),
++                    "merged_binding": merged.label(),
++                }),
++            );
+         }
+         for test in &report.tests {
+             self.remember(&test.path, test.line);
+             if self.links.len() >= MAX_RESULT_LIMIT && !self.links.contains_key(&test.symbol_id) {
+                 self.limits
+                     .insert("Test evidence reached 200 identities.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "test_evidence_identity_limit",
++                    crate::selection_trace::Outcome::Cut,
++                    Some(trace_candidate(&test.name, &test.path, test.line)),
++                    serde_json::json!({
++                        "symbol_id": test.symbol_id,
++                        "limit": MAX_RESULT_LIMIT,
++                    }),
++                );
+                 break;
+             }
+             let binding = sites
+@@ -225,11 +348,44 @@
+                 } else {
+                     Binding::Unknown
+                 });
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "test_site_join",
++                match binding {
++                    Binding::Proven | Binding::Likely => crate::selection_trace::Outcome::Accepted,
++                    Binding::NameOnly => crate::selection_trace::Outcome::Unproven,
++                    Binding::Unknown => crate::selection_trace::Outcome::Ambiguous,
++                },
++                Some(trace_candidate(&test.name, &test.path, test.line)),
++                serde_json::json!({
++                    "symbol_id": test.symbol_id,
++                    "site_binding": binding.label(),
++                    "name_only": test.name_only,
++                    "origins": trace_links(origins),
++                }),
++            );
+             let links = self.links.entry(test.symbol_id.clone()).or_default();
+             links.extend(origins.iter().map(|o| o.through(binding)));
+         }
+         for (id, binding) in sites {
+             if binding >= Binding::NameOnly || self.checked.contains(id) {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "site_not_queued_for_caller_walk",
++                    if binding >= Binding::NameOnly {
++                        crate::selection_trace::Outcome::Unproven
++                    } else {
++                        crate::selection_trace::Outcome::Rejected
++                    },
++                    None,
++                    serde_json::json!({
++                        "symbol_id": id,
++                        "binding": binding.label(),
++                        "already_checked": self.checked.contains(id),
++                    }),
++                );
+                 continue;
+             }
+             let paths = origins.iter().map(|o| o.through(binding));
+@@ -240,6 +396,18 @@
+             } else {
+                 self.limits
+                     .insert("Caller evidence reached 200 locations.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Limit,
++                    "pending_caller_limit",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": id,
++                        "limit": MAX_RESULT_LIMIT,
++                        "binding": binding.label(),
++                    }),
++                );
+                 break;
+             }
+         }
+@@ -255,9 +423,43 @@
+         let mut reporter = ImpactReporter::new(conn, &ws.root);
+         while let Some((id, mut paths)) = self.pending.pop_front() {
+             paths.retain(|o| o.hops < depth);
+-            if paths.is_empty() || !self.checked.insert(id.clone()) {
++            if paths.is_empty() {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_walk_depth_cut",
++                    crate::selection_trace::Outcome::Cut,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": id,
++                        "depth": depth,
++                    }),
++                );
+                 continue;
+             }
++            if !self.checked.insert(id.clone()) {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_walk_duplicate",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({ "symbol_id": id }),
++                );
++                continue;
++            }
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "caller_walk_dequeued",
++                crate::selection_trace::Outcome::Observed,
++                None,
++                serde_json::json!({
++                    "symbol_id": id,
++                    "paths": trace_links(&paths),
++                    "depth": depth,
++                }),
++            );
+             let Some(remaining) = budget.take() else {
+                 self.limits
+                     .insert("Additional evidence stopped at five targets or three seconds.".into());
+@@ -266,11 +468,31 @@
+             let Some(symbol) = queries::get_symbol_by_id(conn, &id)? else {
+                 self.limits
+                     .insert("A caller is missing from the index.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_missing_from_index",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({ "symbol_id": id }),
++                );
+                 continue;
+             };
+             if !current(ws, conn, &symbol.path.replace('\\', "/"))? {
+                 self.limits
+                     .insert("A caller is stale or outside the project.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "caller_not_current",
++                    crate::selection_trace::Outcome::Rejected,
++                    None,
++                    serde_json::json!({
++                        "symbol_id": symbol.symbol_id,
++                        "path": symbol.path,
++                        "name": symbol.name,
++                    }),
++                );
+                 continue;
+             }
+             match reporter.report_within(&symbol, remaining) {
+@@ -283,6 +505,18 @@
+                 }
+                 Err(_) => {
+                     self.limits.insert("A caller lookup failed.".into());
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Evidence,
++                        "caller_report_failed",
++                        crate::selection_trace::Outcome::Failed,
++                        None,
++                        serde_json::json!({
++                            "symbol_id": symbol.symbol_id,
++                            "path": symbol.path,
++                            "name": symbol.name,
++                        }),
++                    );
+                 }
+             }
+         }
+@@ -307,12 +541,42 @@
+     }
+     fn take(&mut self) -> Option<Duration> {
+         if self.count >= MAX_EXTRA {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Limit,
++                "additional_target_budget",
++                crate::selection_trace::Outcome::Cut,
++                None,
++                serde_json::json!({
++                    "count": self.count,
++                    "maximum": MAX_EXTRA,
++                    "elapsed_ms": self.start.elapsed().as_millis(),
++                }),
++            );
+             return None;
+         }
+         self.count += 1;
+-        EXTRA_TIME
++        let remaining = EXTRA_TIME
+             .checked_sub(self.start.elapsed())
+-            .filter(|d| !d.is_zero())
++            .filter(|d| !d.is_zero());
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Limit,
++            "additional_target_budget",
++            if remaining.is_some() {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Cut
++            },
++            None,
++            serde_json::json!({
++                "count": self.count,
++                "maximum": MAX_EXTRA,
++                "elapsed_ms": self.start.elapsed().as_millis(),
++                "remaining_ms": remaining.map(|duration| duration.as_millis()),
++            }),
++        );
++        remaining
+     }
+ }
+
+@@ -381,6 +645,35 @@
+ }
+
+ fn selected(mut test: CallingTest, mut links: Vec<Link>) -> SelectedTest {
++    #[cfg(test)]
++    let unsafe_path = test.path.split('/').any(|p| p.starts_with('-'));
++    #[cfg(test)]
++    let unsafe_name = test.name.chars().any(char::is_control);
++    #[cfg(test)]
++    let unsafe_command = test
++        .command
++        .as_deref()
++        .is_some_and(|cmd| cmd.chars().any(char::is_control));
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Attribution,
++        "candidate_before_unsafe_gate",
++        if unsafe_path || unsafe_name || unsafe_command {
++            crate::selection_trace::Outcome::Observed
++        } else {
++            crate::selection_trace::Outcome::Accepted
++        },
++        Some(trace_candidate(&test.name, &test.path, test.line)),
++        serde_json::json!({
++            "symbol_id": test.symbol_id,
++            "command": &test.command,
++            "command_reason": &test.reason,
++            "unsafe_path": unsafe_path,
++            "unsafe_name": unsafe_name,
++            "unsafe_command": unsafe_command,
++            "links": trace_links(&links),
++        }),
++    );
+     if test.path.split('/').any(|p| p.starts_with('-'))
+         || test.name.chars().any(char::is_control)
+         || test
+@@ -391,16 +684,55 @@
+         test.command = None;
+         test.reason = Some("Unsafe runner argument.".into());
+     }
++    let links_before_reduction = trace_links(&links);
+     links.sort_by_key(|o| (o.binding, o.hops));
+     let mut seen = BTreeSet::new();
+     links.retain(|o| seen.insert(o.change.clone()));
+     let omitted = links.len().saturating_sub(3);
+     links.truncate(3);
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Attribution,
++        "evidence_link_reduction",
++        if omitted > 0 {
++            crate::selection_trace::Outcome::Cut
++        } else {
++            crate::selection_trace::Outcome::Retained
++        },
++        Some(trace_candidate(&test.name, &test.path, test.line)),
++        serde_json::json!({
++            "symbol_id": test.symbol_id,
++            "links_before": links_before_reduction,
++            "links_after": trace_links(&links),
++            "changes_omitted": omitted,
++            "display_limit": 3,
++        }),
++    );
+     let first = links.first();
+     let mut reason = first.map(Link::reason).unwrap_or_else(|| {
+         "Impact location only. The link to a specific edit is unconfirmed".into()
+     });
+-    if first.is_none_or(|o| o.binding >= Binding::NameOnly) {
++    let weak_link = first.is_none_or(|o| o.binding >= Binding::NameOnly);
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Attribution,
++        "candidate_before_attribution_gate",
++        if weak_link {
++            crate::selection_trace::Outcome::Unproven
++        } else {
++            crate::selection_trace::Outcome::Accepted
++        },
++        Some(trace_candidate(&test.name, &test.path, test.line)),
++        serde_json::json!({
++            "symbol_id": test.symbol_id,
++            "command": &test.command,
++            "command_reason": &test.reason,
++            "links": trace_links(&links),
++            "first_binding": first.map(|link| link.binding.label()),
++            "weak_link": weak_link,
++        }),
++    );
++    if weak_link {
+         test.command = None;
+     } else if test.command.is_none() {
+         reason.push_str(". ");
+@@ -410,7 +742,7 @@
+                 .unwrap_or("No specific command for this runner"),
+         );
+     }
+-    SelectedTest {
++    let row = SelectedTest {
+         name: test.name,
+         path: test.path,
+         line: test.line,
+@@ -428,7 +760,28 @@
+             .collect(),
+         changes: links.into_iter().map(|o| o.change).collect(),
+         changes_omitted: omitted,
+-    }
++    };
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Attribution,
++        "candidate_after_attribution_gate",
++        if weak_link {
++            crate::selection_trace::Outcome::Suppressed
++        } else if row.command.is_some() {
++            crate::selection_trace::Outcome::Retained
++        } else {
++            crate::selection_trace::Outcome::Rejected
++        },
++        Some(trace_candidate(&row.name, &row.path, row.line)),
++        serde_json::json!({
++            "command": &row.command,
++            "reason": &row.reason,
++            "evidence": &row.evidence,
++            "changes": &row.changes,
++            "changes_omitted": row.changes_omitted,
++        }),
++    );
++    row
+ }
+
+ fn scoped_suites(
+@@ -444,7 +797,28 @@
+             .chars()
+             .all(|c| c.is_alphanumeric() || "/._- ".contains(c))
+             && !path.split('/').any(|p| p.starts_with('-'));
+-        if safe && let Some(command) = finder.broader_test_command(Some(path)) {
++        let command = if safe {
++            finder.broader_test_command(Some(path))
++        } else {
++            None
++        };
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Command,
++            "broader_suite_command",
++            if command.is_some() {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Rejected
++            },
++            None,
++            serde_json::json!({
++                "path": path,
++                "safe_path_argument": safe,
++                "command": &command,
++            }),
++        );
++        if safe && let Some(command) = command {
+             suites.entry(command).or_default().push(path.clone());
+         } else {
+             uncovered.push(path);
+@@ -473,7 +847,24 @@
+     let mut skipped = 0;
+     let mut examples = Vec::new();
+     for path in changes.keys().take(MAX_RESULT_LIMIT) {
+-        if current(workspace, conn, path)? {
++        let verified = current(workspace, conn, path)?;
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Selection,
++            "edit_freshness_check",
++            if verified {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Rejected
++            },
++            None,
++            serde_json::json!({
++                "path": path,
++                "changed_ranges": changes.get(path),
++                "current": verified,
++            }),
++        );
++        if verified {
+             valid.insert(path.clone());
+         } else {
+             skipped += 1;
+@@ -505,6 +896,18 @@
+     for (path, line) in locations {
+         if places.len() == MAX_RESULT_LIMIT {
+             limits.insert("Only 200 test locations were checked.".into());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Limit,
++                "test_location_limit",
++                crate::selection_trace::Outcome::Cut,
++                None,
++                serde_json::json!({
++                    "path": path,
++                    "line": line,
++                    "limit": MAX_RESULT_LIMIT,
++                }),
++            );
+             break;
+         }
+         let fresh = match checked.entry(path.clone()) {
+@@ -513,6 +916,18 @@
+                 *entry.insert(current(workspace, conn, &path)?)
+             }
+         };
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Location,
++            "location_freshness_check",
++            if fresh {
++                crate::selection_trace::Outcome::Accepted
++            } else {
++                crate::selection_trace::Outcome::Rejected
++            },
++            None,
++            serde_json::json!({ "path": path, "line": line, "current": fresh }),
++        );
+         if fresh {
+             places.push((path, line));
+         } else {
+@@ -521,9 +936,28 @@
+     }
+     let mut tests = selection_tests_at(conn, &workspace.root, &places)?;
+     if tests.len() > MAX_RESULT_LIMIT {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Limit,
++            "test_identity_limit",
++            crate::selection_trace::Outcome::Cut,
++            None,
++            serde_json::json!({
++                "discovered": tests.len(),
++                "retained": MAX_RESULT_LIMIT,
++            }),
++        );
+         tests.truncate(MAX_RESULT_LIMIT);
+         limits.insert("Only 200 test identities were retained.".into());
+     }
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Location,
++        "locations_resolved",
++        crate::selection_trace::Outcome::Completed,
++        None,
++        serde_json::json!({ "places": places, "tests": tests }),
++    );
+     Ok(tests)
+ }
+
+@@ -596,6 +1030,29 @@
+     let depth = if depth == 0 { 2 } else { depth.min(5) };
+     let _snapshot = db::read_snapshot(conn).map_err(QueryError::from)?;
+     let diff = edit_check::selection_diff(&workspace.root)?;
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Selection,
++        "diff_observed",
++        crate::selection_trace::Outcome::Observed,
++        None,
++        serde_json::json!({
++            "touched": &diff.touched,
++            "added": &diff.added,
++            "removals": diff.removals.iter().map(|removal| serde_json::json!({
++                "path": removal.path,
++                "old_path": removal.old_path,
++                "head_line": removal.head_line,
++                "before": removal.before,
++                "annotation": removal.annotation,
++                "inside_body": removal.inside_body,
++            })).collect::<Vec<_>>(),
++            "incomplete": diff.incomplete,
++            "depth": depth,
++            "offset": offset,
++            "limit": limit,
++        }),
++    );
+     let changes = diff.touched;
+     let mut page = SelectionReport {
+         clean: changes.is_empty() && !diff.incomplete,
+@@ -604,6 +1061,14 @@
+         ..Default::default()
+     };
+     if page.clean {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Selection,
++            "report_completed",
++            crate::selection_trace::Outcome::Completed,
++            None,
++            serde_json::json!({ "report": &page }),
++        );
+         return Ok(page);
+     }
+     let mut map = EvidenceMap {
+@@ -624,42 +1089,205 @@
+         false,
+         Some(&mut map),
+     )?;
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Impact,
++        "impact_result",
++        crate::selection_trace::Outcome::Completed,
++        None,
++        serde_json::json!({ "result": &res }),
++    );
+     impact_limits(&res, &mut map.limits);
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Limit,
++        "impact_limits",
++        if map.limits.is_empty() {
++            crate::selection_trace::Outcome::Accepted
++        } else {
++            crate::selection_trace::Outcome::Observed
++        },
++        None,
++        serde_json::json!({ "limits": &map.limits }),
++    );
+     let valid = verified_edits(workspace, conn, &changes, &mut map.limits)?;
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Selection,
++        "verified_edits",
++        crate::selection_trace::Outcome::Completed,
++        None,
++        serde_json::json!({ "valid": &valid, "limits": &map.limits }),
++    );
+     let places = res.likely_tests.iter().map(|t| (t.path.clone(), t.line));
+     let mut tests = resolve_locations(workspace, conn, places, &mut map.limits)?;
+     let mut budget = Budget::new();
+-    if !tests.is_empty()
+-        && let Err(_err) = map.callers(workspace, conn, depth, &mut budget)
+-    {
++    if tests.is_empty() {
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "caller_walk_not_started",
++            crate::selection_trace::Outcome::Rejected,
++            None,
++            serde_json::json!({ "reason": "no_resolved_impact_tests" }),
++        );
++    } else if let Err(error) = map.callers(workspace, conn, depth, &mut budget) {
+         map.limits
+             .insert("Additional caller evidence was unavailable.".into());
+-    }
+-    if map
+-        .expand(workspace, conn, &valid, depth, &mut budget)
+-        .is_err()
+-    {
+-        map.limits
+-            .insert("Some added subjects could not be checked.".into());
+-    }
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "caller_walk_failed",
++            crate::selection_trace::Outcome::Failed,
++            None,
++            serde_json::json!({ "error": format!("{error:?}") }),
++        );
++    }
++    match map.expand(workspace, conn, &valid, depth, &mut budget) {
++        Ok(()) => {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "changed_subject_expansion_completed",
++                crate::selection_trace::Outcome::Completed,
++                None,
++                serde_json::json!({
++                    "checked": map.checked.iter().collect::<BTreeSet<_>>(),
++                    "pending": map.pending.iter().map(|(id, links)| serde_json::json!({
++                        "symbol_id": id,
++                        "links": trace_links(links),
++                    })).collect::<Vec<_>>(),
++                    "additional": &map.additional,
++                    "limits": &map.limits,
++                }),
++            );
++        }
++        Err(error) => {
++            map.limits
++                .insert("Some added subjects could not be checked.".into());
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "changed_subject_expansion_failed",
++                crate::selection_trace::Outcome::Failed,
++                None,
++                serde_json::json!({ "error": format!("{error:?}") }),
++            );
++        }
++    }
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Evidence,
++        "evidence_map_before_additional_location_join",
++        crate::selection_trace::Outcome::Observed,
++        None,
++        serde_json::json!({
++            "links": map.links.iter().map(|(id, links)| serde_json::json!({
++                "symbol_id": id,
++                "links": trace_links(links),
++            })).collect::<Vec<_>>(),
++            "checked": &map.checked,
++            "pending": map.pending.iter().map(|(id, links)| serde_json::json!({
++                "symbol_id": id,
++                "links": trace_links(links),
++            })).collect::<Vec<_>>(),
++            "additional": &map.additional,
++            "limits": &map.limits,
++            "budget_count": budget.count,
++            "budget_elapsed_ms": budget.start.elapsed().as_millis(),
++        }),
++    );
+     for location in &res.likely_tests {
+-        map.additional
++        let removed = map
++            .additional
+             .remove(&(location.path.clone(), location.line));
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "impact_location_removed_from_additional_set",
++            if removed {
++                crate::selection_trace::Outcome::Rejected
++            } else {
++                crate::selection_trace::Outcome::Observed
++            },
++            None,
++            serde_json::json!({
++                "path": location.path,
++                "line": location.line,
++                "was_additional": removed,
++            }),
++        );
+     }
+     if !map.additional.is_empty() {
+         let available = MAX_RESULT_LIMIT.saturating_sub(tests.len());
+         let locations = std::mem::take(&mut map.additional);
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Location,
++            "additional_locations_before_resolution",
++            crate::selection_trace::Outcome::Observed,
++            None,
++            serde_json::json!({
++                "locations": &locations,
++                "available_identity_slots": available,
++                "limit": MAX_RESULT_LIMIT,
++            }),
++        );
+         match resolve_locations(workspace, conn, locations.into_iter(), &mut map.limits) {
+             Ok(extra) => {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Location,
++                    "additional_locations_resolved",
++                    crate::selection_trace::Outcome::Completed,
++                    None,
++                    serde_json::json!({
++                        "resolved": &extra,
++                        "available_identity_slots": available,
++                    }),
++                );
+                 if extra.len() > available {
+                     map.limits
+                         .insert("Additional tests did not fit within 200 identities.".into());
++                    #[cfg(test)]
++                    crate::selection_trace::record(
++                        crate::selection_trace::Stage::Limit,
++                        "additional_identity_limit",
++                        crate::selection_trace::Outcome::Cut,
++                        None,
++                        serde_json::json!({
++                            "resolved": extra.len(),
++                            "available": available,
++                            "retained": extra.len().min(available),
++                        }),
++                    );
+                 }
++                let retained = extra.len().min(available);
+                 tests.extend(extra.into_iter().take(available));
+-            }
+-            Err(_) => {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Location,
++                    "additional_test_identities_joined",
++                    crate::selection_trace::Outcome::Completed,
++                    None,
++                    serde_json::json!({
++                        "retained": retained,
++                        "available": available,
++                        "total_after_join": tests.len(),
++                    }),
++                );
++            }
++            Err(error) => {
+                 map.limits
+                     .insert("Additional test identities could not be resolved.".into());
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Location,
++                    "additional_location_resolution_failed",
++                    crate::selection_trace::Outcome::Failed,
++                    None,
++                    serde_json::json!({ "error": format!("{error:?}") }),
++                );
+             }
+         }
+     }
+@@ -674,8 +1302,40 @@
+     {
+         broader.extend(valid.iter().cloned());
+     }
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Limit,
++        "broader_suite_gate",
++        if broader.is_empty() {
++            crate::selection_trace::Outcome::Rejected
++        } else {
++            crate::selection_trace::Outcome::Accepted
++        },
++        None,
++        serde_json::json!({
++            "paths": &broader,
++            "valid_changes": &valid,
++            "traversal_ceiling_reached": res.traversal_ceiling_reached,
++            "likely_tests_truncated": res.likely_tests_truncated,
++            "stopped_at_depth": res.stopped_at_depth,
++            "report_sites_unchecked": res.report_sites_unchecked,
++            "report_symbols_failed": res.report_symbols_failed,
++        }),
++    );
+     for test in tests {
+         if !identities.insert(test.symbol_id.clone()) {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Attribution,
++                "candidate_identity_duplicate",
++                crate::selection_trace::Outcome::Rejected,
++                Some(trace_candidate(&test.name, &test.path, test.line)),
++                serde_json::json!({
++                    "symbol_id": test.symbol_id,
++                    "command": test.command,
++                    "reason": "already_seen_symbol_identity",
++                }),
++            );
+             continue;
+         }
+         let mut links = map.links.remove(&test.symbol_id).unwrap_or_default();
+@@ -683,6 +1343,23 @@
+             && let Some(symbol) = queries::get_symbol_by_id(conn, &test.symbol_id)?
+             && let Some(change) = map.subject_change(&symbol)
+         {
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Evidence,
++                "edited_test_link_added",
++                crate::selection_trace::Outcome::Accepted,
++                Some(trace_candidate(&test.name, &test.path, test.line)),
++                serde_json::json!({
++                    "symbol_id": test.symbol_id,
++                    "change": {
++                        "path": change.path,
++                        "line": change.line,
++                        "side": change.side,
++                    },
++                    "relation": "edited_test",
++                    "binding": "proven",
++                }),
++            );
+             links.push(Link {
+                 change,
+                 subject: test.name.clone(),
+@@ -691,20 +1368,71 @@
+                 hops: 0,
+             });
+         }
++        #[cfg(test)]
++        let links_before_scope = trace_links(&links);
+         links.retain(|o| {
+-            o.hops <= depth
+-                && (valid.contains(&o.change.path)
+-                    || (o.change.side == "head"
+-                        && map.removed.iter().any(|h| {
+-                            h.old_path == o.change.path
+-                                && h.head_line == o.change.line
+-                                && valid.contains(&h.path)
+-                        })))
++            let within_depth = o.hops <= depth;
++            let valid_change = valid.contains(&o.change.path);
++            let valid_removal = o.change.side == "head"
++                && map.removed.iter().any(|h| {
++                    h.old_path == o.change.path
++                        && h.head_line == o.change.line
++                        && valid.contains(&h.path)
++                });
++            let retained = within_depth && (valid_change || valid_removal);
++            #[cfg(test)]
++            if !retained {
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Evidence,
++                    "evidence_link_scope_rejected",
++                    crate::selection_trace::Outcome::Rejected,
++                    Some(trace_candidate(&test.name, &test.path, test.line)),
++                    serde_json::json!({
++                        "symbol_id": test.symbol_id,
++                        "link": trace_links(&[o.clone()]),
++                        "within_depth": within_depth,
++                        "valid_change": valid_change,
++                        "valid_removal": valid_removal,
++                        "depth": depth,
++                    }),
++                );
++            }
++            retained
+         });
++        #[cfg(test)]
++        crate::selection_trace::record(
++            crate::selection_trace::Stage::Evidence,
++            "candidate_evidence_scope_result",
++            if links.is_empty() {
++                crate::selection_trace::Outcome::Unproven
++            } else {
++                crate::selection_trace::Outcome::Accepted
++            },
++            Some(trace_candidate(&test.name, &test.path, test.line)),
++            serde_json::json!({
++                "symbol_id": test.symbol_id,
++                "links_before": links_before_scope,
++                "links_after": trace_links(&links),
++                "depth": depth,
++                "valid_changes": &valid,
++            }),
++        );
+         let row = selected(test, links);
+         if let Some(cmd) = &row.command {
+             if commands.insert(cmd.clone()) {
+                 page.tests.push(row);
++            } else {
++                #[cfg(test)]
++                crate::selection_trace::record(
++                    crate::selection_trace::Stage::Attribution,
++                    "candidate_command_duplicate",
++                    crate::selection_trace::Outcome::Suppressed,
++                    Some(trace_candidate(&row.name, &row.path, row.line)),
++                    serde_json::json!({
++                        "command": &row.command,
++                        "reason": "command_already_retained",
++                    }),
++                );
+             }
+         } else {
+             if row
+@@ -714,6 +1442,21 @@
+             {
+                 broader.insert(row.path.clone());
+             }
++            #[cfg(test)]
++            crate::selection_trace::record(
++                crate::selection_trace::Stage::Attribution,
++                "candidate_without_specific_command",
++                crate::selection_trace::Outcome::Retained,
++                Some(trace_candidate(&row.name, &row.path, row.line)),
++                serde_json::json!({
++                    "command": &row.command,
++                    "reason": &row.reason,
++                    "evidence": &row.evidence,
++                    "suggests_broader_command": row.evidence.iter().any(|e| {
++                        matches!(e.binding, "likely" | "proven")
++                    }),
++                }),
++            );
+             page.without_command.push(row);
+         }
+     }
+@@ -724,10 +1467,45 @@
+     }
+     page.broader_commands = scoped_suites(workspace, &broader, &mut map.limits);
+     page.limits = map.limits.into_iter().collect();
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Ranking,
++        "rows_before_rank",
++        crate::selection_trace::Outcome::Observed,
++        None,
++        serde_json::json!({
++            "tests": &page.tests,
++            "without_command": &page.without_command,
++            "broader_commands": &page.broader_commands,
++            "limits": &page.limits,
++        }),
++    );
+     rank(&mut page.tests);
+     rank(&mut page.without_command);
+     page.tests_found = page.tests.len();
+     page.without_command_found = page.without_command.len();
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Ranking,
++        "rows_after_rank",
++        crate::selection_trace::Outcome::Completed,
++        None,
++        serde_json::json!({
++            "tests": &page.tests,
++            "without_command": &page.without_command,
++            "tests_found": page.tests_found,
++            "without_command_found": page.without_command_found,
++            "offset": offset,
++            "limit": limit,
++        }),
++    );
++    #[cfg(test)]
++    let before_page = serde_json::json!({
++        "tests": &page.tests,
++        "without_command": &page.without_command,
++        "tests_found": page.tests_found,
++        "without_command_found": page.without_command_found,
++    });
+     page.tests = page.tests.into_iter().skip(offset).take(limit).collect();
+     page.without_command = page
+         .without_command
+@@ -735,5 +1513,86 @@
+         .skip(offset)
+         .take(limit)
+         .collect();
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Limit,
++        "report_page_cut",
++        if page.tests.len() < page.tests_found
++            || page.without_command.len() < page.without_command_found
++        {
++            crate::selection_trace::Outcome::Cut
++        } else {
++            crate::selection_trace::Outcome::Retained
++        },
++        None,
++        serde_json::json!({
++            "before": before_page,
++            "after": {
++                "tests": &page.tests,
++                "without_command": &page.without_command,
++            },
++            "offset": offset,
++            "limit": limit,
++        }),
++    );
++    #[cfg(test)]
++    crate::selection_trace::record(
++        crate::selection_trace::Stage::Selection,
++        "report_completed",
++        crate::selection_trace::Outcome::Completed,
++        None,
++        serde_json::json!({ "report": &page }),
++    );
+     Ok(page)
+ }
++
++#[cfg(test)]
++mod diagnosis_probe {
++    use super::select_diff_tests;
++    use crate::{
++        Workspace, open_read_only,
++        selection_trace::{self, Outcome, Stage},
++    };
++    use std::{env, path::PathBuf};
++
++    #[test]
++    fn selection_diagnosis_probe_exports_report_and_trace() {
++        let Some(root) = env::var_os("CODE_KB_DIAG_ROOT").map(PathBuf::from) else {
++            return;
++        };
++        let output = env::var_os("CODE_KB_DIAG_TRACE")
++            .map(PathBuf::from)
++            .expect("CODE_KB_DIAG_TRACE is required with CODE_KB_DIAG_ROOT");
++        let case_key = env::var("CODE_KB_DIAG_KEY").expect("CODE_KB_DIAG_KEY is required");
++        let workspace = Workspace::new(root.clone());
++        let conn = open_read_only(&root.join(".code-kb/artifact.db")).unwrap();
++        selection_trace::clear();
++        let report = select_diff_tests(&workspace, &conn, 2, 0, 200).unwrap();
++        let events = selection_trace::take();
++        assert!(
++            events.iter().any(|event| {
++                event.stage == Stage::Selection
++                    && event.decision == "report_completed"
++                    && event.outcome == Outcome::Completed
++            }),
++            "selection trace has no completion event"
++        );
++        assert!(
++            events
++                .iter()
++                .enumerate()
++                .all(|(index, event)| event.sequence == index),
++            "selection trace sequence is not contiguous"
++        );
++        let report = serde_json::to_value(&report).unwrap();
++        let document = serde_json::json!({
++            "schema_version": 1,
++            "case_key": case_key,
++            "report": report,
++            "events": events,
++        });
++        let mut encoded = serde_json::to_vec(&document).unwrap();
++        encoded.push(b'\n');
++        std::fs::write(output, encoded).unwrap();
++    }
++}
