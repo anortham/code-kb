@@ -1,5 +1,7 @@
 //! Advisory evidence for explicit diff checks. These findings never participate in Stop.
 mod conventions;
+mod custom;
+mod expectations;
 mod selection;
 
 use super::{
@@ -89,18 +91,21 @@ pub(super) struct Advisories<'a, 'db> {
     pub stale: &'a HashSet<String>,
     pub files_complete: bool,
     pub parameter_changes: HashSet<String>,
+    pub base_hunks: &'a super::Hunks,
+    pub compared: &'a [ComparedFile],
 }
 
 struct Candidate<'a> {
     finding: Finding,
     target: &'a Symbol,
+    descriptor: Option<&'a Symbol>,
+    unconfirmed: Vec<String>,
 }
 
 impl Advisories<'_, '_> {
     pub(super) fn collect(
         &self,
         detector: &Detector<'_>,
-        compared: &[ComparedFile],
         check: &mut EditCheck,
         found: &mut FoundTests,
     ) -> Vec<Finding> {
@@ -116,7 +121,7 @@ impl Advisories<'_, '_> {
                 .push("The changed-symbol limit left no room for advisory checks.".into());
             return Vec::new();
         }
-        let files = self.comparable_files(detector, compared, check);
+        let files = self.comparable_files(detector, self.compared, check);
         let mut candidates = Vec::new();
         let moves_known = self.files_complete && files.len() == check.files_changed;
         let mut history = moves_known.then(|| conventions::History::new(&files));
@@ -199,19 +204,24 @@ impl Advisories<'_, '_> {
             findings.push(finding);
         }
         candidates.extend(hints);
-        for Candidate {
-            mut finding,
-            target,
-        } in candidates.into_iter().take(self.slots - findings.len())
-        {
+        for mut candidate in candidates.into_iter().take(self.slots - findings.len()) {
             if self.budget.spent() {
                 check
                     .cuts
                     .push(self.budget.cut("all advisory subjects were checked"));
                 break;
             }
-            self.consumers(&mut finding, target, found, &mut selection);
-            findings.push(finding);
+            self.consumers(
+                &mut candidate,
+                found,
+                &mut selection,
+                moves_known && check.cuts.is_empty(),
+            );
+            if candidate.finding.kind != FindingKind::MarkerRemoved
+                || candidate.finding.before.is_some()
+            {
+                findings.push(candidate.finding);
+            }
         }
         findings.sort_by_key(|finding| {
             (
@@ -270,14 +280,86 @@ impl Advisories<'_, '_> {
         usable
     }
 
-    fn consumers(
+    fn match_custom(
         &self,
         finding: &mut Finding,
         target: &Symbol,
+        report: &mut ReferenceReport,
+        markers: &[String],
+    ) {
+        let Some(id) = &target.parent_symbol_id else {
+            return;
+        };
+        let Ok(Some(owner)) = crate::queries::get_symbol_by_id(self.lister.conn, id) else {
+            return;
+        };
+        let mut witnesses = HashSet::new();
+        for marker in markers {
+            let Some(site) = report
+                .sites
+                .iter()
+                .filter(|s| s.label == SiteLabel::Proven)
+                .take(MAX_EVIDENCE)
+                .find(|s| {
+                    !self.budget.spent()
+                        && !self.stale.contains(&s.site.path)
+                        && report
+                            .tests
+                            .iter()
+                            .any(|t| t.symbol_id == s.site.from_symbol_id && !t.name_only)
+                        && custom::inspects_exact_member(
+                            self.lister.conn,
+                            &s.site.from_symbol_id,
+                            &s.site,
+                            target,
+                            marker,
+                            &owner,
+                        )
+                        && expectations::verified_source(
+                            self.lister.conn,
+                            self.lister.root,
+                            &s.site.path,
+                        )
+                        .is_some()
+                })
+            else {
+                continue;
+            };
+            witnesses.insert(site.site.from_symbol_id.clone());
+            let display = format!("@{marker}");
+            if let Some(before) = &mut finding.before {
+                before.push_str(", ");
+                before.push_str(&display);
+            } else {
+                finding.before = Some(display.clone());
+            }
+            if finding.evidence.len() < MAX_EVIDENCE {
+                finding.evidence.push(FindingEvidence {
+                    path: site.site.path.clone(),
+                    line: site.site.start_line.unwrap_or(1),
+                    side: RevisionSide::Current,
+                    reason: format!(
+                        "The test reads the {display} marker on {}.",
+                        finding.subject
+                    ),
+                });
+            }
+        }
+        report
+            .tests
+            .sort_by_key(|test| !witnesses.contains(&test.symbol_id));
+    }
+
+    fn consumers(
+        &self,
+        candidate: &mut Candidate<'_>,
         found: &mut FoundTests,
         selection: &mut selection::Selection,
+        complete: bool,
     ) {
-        let report =
+        let finding = &mut candidate.finding;
+        let target = candidate.target;
+        let mut report =
             match reference_report_for_edit(self.lister.conn, self.lister.root, target, None) {
                 Ok(report) => report,
                 Err(error) => {
@@ -291,13 +373,36 @@ impl Advisories<'_, '_> {
                     return;
                 }
             };
+        if !candidate.unconfirmed.is_empty() {
+            self.match_custom(finding, target, &mut report, &candidate.unconfirmed);
+            if finding.before.is_none() {
+                return;
+            }
+        }
         if report.sites.iter().any(|site| {
             site.label == SiteLabel::Proven
                 || (site.label == SiteLabel::Likely && !site.basis.starts_with("name only"))
         }) {
             finding.disposition = FindingDisposition::Review;
         }
-        add_evidence(finding, &report);
+        if let Some(old) = candidate.descriptor {
+            expectations::compare(self, old, target, finding, &mut report, complete);
+            if let Some(owner) = &target.parent_symbol_id
+                && let Some(slot) = found
+                    .removed_fields
+                    .get(&(owner.clone(), target.name.clone()))
+            {
+                let tests = &mut found.per_change[*slot];
+                if finding.disposition == FindingDisposition::UpdatedTogether {
+                    tests.clear();
+                } else {
+                    expectations::prioritize_reads(&report.sites, tests);
+                }
+            }
+        }
+        if finding.disposition != FindingDisposition::UpdatedTogether {
+            add_evidence(finding, &report);
+        }
         let review = finding.disposition == FindingDisposition::Review;
         if review {
             found.paths.push(target.path.clone());
@@ -637,7 +742,14 @@ fn marker_changes<'a>(
             continue;
         };
         let key = old.key();
-        let Some(current) = new_rows.get(&key) else {
+        let descriptor = old.symbol.language == "python"
+            && old.symbol.kind == "property"
+            && was.keys().any(|m| m.key == "property");
+        let mut replacement = key.clone();
+        if descriptor && !new_rows.contains_key(&key) {
+            replacement.kind = "method".into();
+        }
+        let Some(current) = new_rows.get(&replacement) else {
             continue;
         };
         let (Some(Some(_)), Some(new)) = (old_rows.get(&key), current) else {
@@ -654,8 +766,14 @@ fn marker_changes<'a>(
         if old.symbol.language != new.symbol.language {
             continue;
         }
+        let changed_kind = descriptor && new.symbol.kind == "method";
+        if changed_kind && !expectations::same_owner(file, old, new) {
+            cuts.push(format!("Skipped ambiguous descriptor owner in {path}."));
+            continue;
+        }
         let now = after.get(&new.symbol.symbol_id);
         let mut losses = Vec::new();
+        let mut unconfirmed = Vec::new();
         let mut conventions = None;
         let mut shared = None;
         let mut coverage = Vec::new();
@@ -675,6 +793,14 @@ fn marker_changes<'a>(
                         .iter()
                         .find(|peer| peer.annotation == *name && peer.carrier == marker.carrier)
                 }) else {
+                    if new.symbol.language == "python"
+                        && new.symbol.kind == "method"
+                        && marker.carrier.is_none()
+                        && unconfirmed.len() < MAX_EVIDENCE
+                        && custom::has_member_access(detector.conn, name)?
+                    {
+                        unconfirmed.push(name.clone());
+                    }
                     continue;
                 };
                 shared = Some((peer.siblings_with, peer.siblings));
@@ -689,7 +815,8 @@ fn marker_changes<'a>(
                 losses.push(display);
             }
         }
-        if losses.is_empty() {
+        unconfirmed.truncate(MAX_EVIDENCE - losses.len());
+        if losses.is_empty() && unconfirmed.is_empty() {
             continue;
         }
         out.push(Candidate {
@@ -697,7 +824,7 @@ fn marker_changes<'a>(
                 kind: FindingKind::MarkerRemoved,
                 disposition: FindingDisposition::Observed,
                 subject: subject(&file.after, new),
-                before: Some(losses.join(", ")),
+                before: (!losses.is_empty()).then(|| losses.join(", ")),
                 after: None,
                 path: base_path.clone(),
                 line: declaration_line(&detector.base.conn, &old.symbol),
@@ -715,6 +842,8 @@ fn marker_changes<'a>(
                 coverage,
             },
             target: &new.symbol,
+            descriptor: changed_kind.then_some(&old.symbol),
+            unconfirmed,
         });
         if out.len() > pass.slots {
             break;

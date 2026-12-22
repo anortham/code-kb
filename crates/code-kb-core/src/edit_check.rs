@@ -458,7 +458,7 @@ impl PendingCheck {
             return Ok(check.into());
         }
 
-        let hunks = git.new_side_hunks(&base.diff_base, &files)?;
+        let (base_hunks, hunks) = git.comparison_hunks(&base.diff_base, &files, verify)?;
         let stale = refresh_files(workspace, db_path, conn, &files, &budget);
         if verify && budget.spent() {
             check.cuts.push(budget.cut("the base was indexed"));
@@ -525,6 +525,20 @@ impl PendingCheck {
                     if verify && matches!(candidate.what, What::Parameters { .. }) {
                         parameter_changes.insert(candidate.subject.symbol_id.clone());
                     }
+                    if verify
+                        && candidate.subject.language == "python"
+                        && let What::Fields(fields) = &candidate.what
+                        && fields.added.is_empty()
+                        && let [removed] = fields.removed.as_slice()
+                        && listed.placed.proven.is_empty()
+                        && listed.placed.likely.is_empty()
+                        && listed.placed.unresolved == 0
+                    {
+                        found.removed_fields.insert(
+                            (candidate.subject.symbol_id.clone(), removed.clone()),
+                            found.per_change.len(),
+                        );
+                    }
                     found.paths.push(candidate.path.clone());
                     found.add_change(
                         listed.preferred_tests,
@@ -564,8 +578,10 @@ impl PendingCheck {
                 stale: &stale,
                 files_complete,
                 parameter_changes,
+                base_hunks: &base_hunks,
+                compared: &compared,
             }
-            .collect(&detector, &compared, &mut check, &mut found)
+            .collect(&detector, &mut check, &mut found)
         } else {
             Vec::new()
         };
@@ -592,6 +608,7 @@ struct WalkedTests {
 struct FoundTests {
     /// The direct and walked test commands reaching each change, in changed-symbol order.
     per_change: Vec<Vec<CallingTest>>,
+    removed_fields: HashMap<(String, String), usize>,
     paths: Vec<String>,
     seeds_cut: Vec<(usize, usize)>,
     ceiling: bool,

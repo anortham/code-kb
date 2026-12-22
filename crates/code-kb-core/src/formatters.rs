@@ -3278,21 +3278,16 @@ fn push_verification_finding(out: &mut String, finding: &Finding, expanded: bool
         }
         FindingDisposition::UpdatedTogether => {
             out.push_str(&heading);
-            for evidence in finding.evidence.iter().take(VERIFICATION_EVIDENCE_LISTED) {
+            for evidence in finding.evidence.iter().take(2) {
                 out.push_str(&format!(
-                    "; {}:{} ({})",
+                    "  {}:{} ({}) {}",
                     on_one_line(&evidence.path),
                     evidence.line,
                     revision_side_name(&evidence.side),
+                    on_one_line(&evidence.reason),
                 ));
             }
-            if finding.evidence.len() > VERIFICATION_EVIDENCE_LISTED {
-                out.push_str(&format!(
-                    "; {} more evidence locations",
-                    finding.evidence.len() - VERIFICATION_EVIDENCE_LISTED
-                ));
-            }
-            out.push_str("; the edits occurred together.\n");
+            out.push('\n');
             if expanded {
                 push_indexed_finding_details(out, finding, false);
             }

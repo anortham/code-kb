@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use super::EditCheckError;
 
-/// New-side line ranges of each changed file, as inclusive `(first, last)` pairs.
+/// Line ranges of each changed file, as inclusive `(first, last)` pairs.
 pub(super) type Hunks = HashMap<String, Vec<(usize, usize)>>;
 
 /// A file the diff touches. `base_path` is where the file lived at the base revision, `None` for
@@ -126,23 +126,25 @@ impl Git {
         Ok(files)
     }
 
-    /// The new-side line ranges of `files`: from `git diff -U0` for a tracked file, the whole file
-    /// for an untracked one.
-    pub(super) fn new_side_hunks(
+    /// Both revisions use the current path, including for a tracked rename.
+    pub(super) fn comparison_hunks(
         &self,
         base: &str,
         files: &[ChangedFile],
-    ) -> Result<Hunks, EditCheckError> {
-        self.hunks(base, files, new_range)
+        include_base: bool,
+    ) -> Result<(Hunks, Hunks), EditCheckError> {
+        let mut old = Hunks::new();
+        let current = self.hunks(base, files, new_range, include_base.then_some(&mut old))?;
+        Ok((old, current))
     }
 
-    /// [`Git::new_side_hunks`], where a hunk that only removes lines touches the line before them.
+    /// A deletion touches the line immediately preceding it.
     pub(super) fn touched_lines(
         &self,
         base: &str,
         files: &[ChangedFile],
     ) -> Result<Hunks, EditCheckError> {
-        self.hunks(base, files, touched_range)
+        self.hunks(base, files, touched_range, None)
     }
 
     fn hunks(
@@ -150,6 +152,7 @@ impl Git {
         base: &str,
         files: &[ChangedFile],
         range: fn(&str) -> Option<(usize, usize)>,
+        old: Option<&mut Hunks>,
     ) -> Result<Hunks, EditCheckError> {
         let mut hunks = Hunks::new();
         let mut tracked: Vec<&str> = Vec::new();
@@ -185,7 +188,11 @@ impl Git {
         ];
         args.extend(tracked);
         let patch = self.stdout(&args)?;
-        hunks.extend(parse_hunks(&String::from_utf8_lossy(&patch), range));
+        let patch = String::from_utf8_lossy(&patch);
+        hunks.extend(parse_hunks(&patch, range));
+        if let Some(old) = old {
+            old.extend(parse_hunks(&patch, old_range));
+        }
         Ok(hunks)
     }
 
@@ -284,10 +291,17 @@ fn unquote(quoted: &str) -> Option<String> {
 
 /// The new-side range of a hunk header `@@ -a,b +c,d @@`, `None` for a hunk that adds no line.
 fn new_range(header: &str) -> Option<(usize, usize)> {
-    let new_side = header.split_whitespace().nth(2)?.strip_prefix('+')?;
-    let (start, count) = match new_side.split_once(',') {
+    line_range(header.split_whitespace().nth(2)?.strip_prefix('+')?)
+}
+
+fn old_range(header: &str) -> Option<(usize, usize)> {
+    line_range(header.split_whitespace().nth(1)?.strip_prefix('-')?)
+}
+
+fn line_range(side: &str) -> Option<(usize, usize)> {
+    let (start, count) = match side.split_once(',') {
         Some((start, count)) => (start.parse::<usize>().ok()?, count.parse::<usize>().ok()?),
-        None => (new_side.parse::<usize>().ok()?, 1),
+        None => (side.parse::<usize>().ok()?, 1),
     };
     (count > 0).then(|| (start, start + count - 1))
 }
@@ -347,6 +361,10 @@ mod tests {
     fn hunks_are_keyed_by_the_new_path_and_content_lines_are_not_headers() {
         let patch = "diff --git a/x.sql b/x.sql\n--- a/x.sql\n+++ b/x.sql\t\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new comment\n@@ -9,0 +10,3 @@\n+a\n+b\n+c\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-x\n";
         let hunks = parse_hunks(patch, new_range);
+        assert_eq!(
+            parse_hunks(patch, old_range).get("x.sql"),
+            Some(&vec![(1, 2)])
+        );
         assert_eq!(hunks.get("x.sql"), Some(&vec![(1, 2), (10, 12)]));
         assert!(!hunks.contains_key("gone.rs"));
     }

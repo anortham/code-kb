@@ -5410,3 +5410,43 @@ fn test_mcp_file_skeleton_public_only_matches_the_cli_public_skeleton() {
         result_text(&full)
     );
 }
+
+#[test]
+fn updated_together_is_the_same_in_cli_mcp_paging_and_never_blocks_stop() {
+    let repo = code_kb_core::safe_tempdir();
+    let root = repo.path();
+    let api = "class Item:\n    @property\n    def price(self):\n        return 5173\n";
+    let test = "from shop import Item\n\ndef test_price():\n    item = Item()\n    assert item.price == 5173\n";
+    git_in(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("shop.py"), api).unwrap();
+    std::fs::write(root.join("test_shop.py"), test).unwrap();
+    std::fs::write(root.join("pytest.ini"), "[pytest]\n").unwrap();
+    git_in(root, &["add", "."]);
+    git_in(root, &["commit", "-q", "-m", "base"]);
+    std::fs::write(root.join("shop.py"), api.replace("    @property\n", "")).unwrap();
+    std::fs::write(
+        root.join("test_shop.py"),
+        test.replace("item.price", "item.price()"),
+    )
+    .unwrap();
+    let output = verification::run_cli(root, &["--json", "check", "--fail-on-proven"]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["findings"][0]["disposition"], "updated_together",
+        "{report:#}"
+    );
+    assert!(!report.to_string().contains("5173"));
+    let cli = cli_stdout(root, &["check"]);
+    let paged = cli_stdout(root, &["check", "--limit", "1"]);
+    let mut session = McpSession::start(serve_command(root));
+    let answer = session.call("check_edit", json!({"project_root":root}));
+    let page = session.call("check_edit", json!({"project_root":root,"limit":1}));
+    assert_eq!(result_text(&answer), cli);
+    assert_eq!(result_text(&page), paged);
+    assert!(cli.contains("updated_together") && cli.contains("test_shop.py:5"));
+    assert!(!cli.contains("Tests to run") && !cli.contains("5173"));
+    assert!(paged.contains("Indexed test candidates"));
+    session.finish();
+    assert_eq!(verification::stop_output(root), "");
+}

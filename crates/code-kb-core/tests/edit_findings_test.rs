@@ -411,3 +411,17 @@ fn a_review_precedes_observations_and_retains_the_existing_shape_block() {
             .any(|reason| reason.contains("HTTP"))
     );
 }
+
+#[test]
+fn python_marker_contracts_match_the_annotation_as_spelled() {
+    let code = "def Audit(fn):\n    fn.Audit = True\n    return fn\n\nclass Ledger:\n    @Audit\n    def debit(self):\n        return 1\n";
+    for (name, expected) in [("audit", 0), ("Audit", 1)] {
+        let test = format!(
+            "from ledger import Ledger\n\ndef test_audit():\n    assert Ledger.debit.{name} is True\n"
+        );
+        let repo = Repo::new(&[("ledger.py", code), ("tests/test_ledger.py", &test)]);
+        repo.write("ledger.py", &code.replace("    @Audit\n", ""));
+        let report = repo.report();
+        assert_eq!(report.findings.len(), expected, "{name}: {report:#?}");
+    }
+}

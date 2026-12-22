@@ -143,6 +143,8 @@ impl<'a> History<'a> {
                     coverage,
                 },
                 target: &new.symbol,
+                descriptor: None,
+                unconfirmed: Vec::new(),
             });
         }
     }
