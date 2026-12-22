@@ -14,6 +14,8 @@ Run the complete registered scope on all 96 snapshots, independently of the inde
 
 An extended comparison against 250 prior edits identified one repeated mechanism after initial screening and the first inventory lock. Work on the public S1 interface had begun. An independent author replaced the task without seeing any product output. The replacement passed the same screen and the four full-run checks. The first lock at `4c0efc3` is superseded. Only five hashes changed, covering one task's four snapshots and registration. The earlier evidence remains separate. No candidate had been run on any of these tasks. Use the replacement lock for every arm, including a fresh historical capture.
 
+**Snapshot correction before scoring.** Initial captures disagreed about whether a registered overlay changed the repository. Local Git could miss same-size edits copied with matching file timestamps. A serial replay reproduced 11 false clean trees. Preserve those captures separately and exclude them from scoring. The evaluator now gives changed tracked files a different modification second, fixes the synthetic commit date and checks Git's tracked and untracked path set against the registered byte differences before every query or run. Recapture both historical baselines and all selectors with the same corrected evaluator. The input lock, frozen builds, runner, thresholds and grading stay fixed.
+
 ## Capture and grading
 
 - Capture the first three names from released impact at default depth with a 200-row discovery limit. Separately compare released and research (`2dd224a`) `check --base HEAD --json` command lists. Neither list supplies ranking input.

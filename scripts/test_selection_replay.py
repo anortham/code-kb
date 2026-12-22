@@ -1,4 +1,5 @@
 import copy
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,20 @@ def result(ids, failed=()):
 
 
 class SelectionReplayTests(unittest.TestCase):
+    def test_git_sees_equal_size_overlays_even_when_timestamps_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for variant, body in (("base", "one"), ("valid", "two")):
+                path = folder / variant / "file.py"
+                path.parent.mkdir()
+                path.write_text(body)
+                os.utime(path, (1700000000, 1700000000))
+            with trial.snapshot(folder, "valid") as tree:
+                self.assertEqual(
+                    trial.call(tree, "git", "diff", "--name-only", "HEAD").strip(),
+                    "file.py",
+                )
+
     def test_plausible_filter_reaching_another_parameter_fails(self):
         two, twenty = "test(2)", "test(20)"
         full = result([two, twenty], [two])

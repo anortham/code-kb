@@ -240,9 +240,9 @@ def time_ratio(query, commands, full, hit):
     return (query + sum(commands) + (0 if hit else full)) / full
 
 
-def call(root, *args):
+def call(root, *args, env=None):
     return subprocess.run(
-        args, cwd=root, capture_output=True, text=True, check=True, timeout=120
+        args, cwd=root, env=env, capture_output=True, text=True, check=True, timeout=120
     ).stdout
 
 
@@ -265,10 +265,25 @@ def snapshot(folder, variant):
             "commit",
             "-qm",
             "base",
+            env=dict(
+                os.environ,
+                GIT_AUTHOR_DATE="2026-12-21T00:00:00Z",
+                GIT_COMMITTER_DATE="2026-12-21T00:00:00Z",
+            ),
         )
+        original = files(folder / "base")
+        overlay = files(folder / variant)
+        expected = original | overlay
+        changed = {p for p in overlay if original.get(p) != overlay[p]}
         if variant != "base":
             shutil.copytree(folder / variant, tree, dirs_exist_ok=True)
-        expected = files(folder / "base") | files(folder / variant)
+            for name in changed & original.keys():
+                stamp = int((folder / "base" / name).stat().st_mtime) + 2
+                os.utime(tree / name, (stamp, stamp))
+        tracked = call(tree, "git", "diff", "--no-renames", "--name-only", "-z", "HEAD")
+        other = call(tree, "git", "ls-files", "--others", "--exclude-standard", "-z")
+        visible = set((tracked + other).split(chr(0))) - {""}
+        require(visible == changed, "Git diff does not match registered changes")
         check_tree(tree, expected)
         yield tree
         check_tree(tree, expected)
