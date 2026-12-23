@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.14.0 with 42 language IDs.
+3.15.0 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -153,6 +153,13 @@ re-exports, dynamically loaded modules and aliases can be missed. It uses up
 to 500 ms of the time remaining after the file's direct reports. It checks up
 to 12 constructors, 256 construction sites per owner and 24 module objects.
 An early stop sets `module_tests_incomplete` and warns in the text answer.
+
+## Julie 3.15 grammar and scan updates
+
+[Julie 3.15.0](https://github.com/anortham/julie-extractors/releases/tag/v3.15.0)
+keeps schema 9 and extraction contract 4. It updates the C#, Razor and QML
+grammars and speeds up fresh and incremental scans. The first query with
+the new extractor refreshes an older index through the version guard.
 
 ## Julie 3.14 schema v9
 
