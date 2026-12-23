@@ -104,6 +104,10 @@ def observe(binary, root, probe, record):
         record["elapsed"] += record["suite_seconds"]
     if record["edit"] != "fault":
         return
+    observe_live(binary, root, probe, record)
+
+
+def observe_live(binary, root, probe, record):
     text = subprocess.check_output(
         [binary, "--root", root, "blast-radius", "--tests-only"],
         cwd=root, text=True, encoding="utf8", timeout=60,
@@ -141,6 +145,13 @@ def observe(binary, root, probe, record):
             child.kill()
 
 
+def verify_extractor(path):
+    pins = [json.loads(LOCK.with_name(name).read_text())["windows_debug_sha256"]
+            for name in ("julie-research.json", "julie-research-v2.json")]
+    if hashlib.sha256(path.read_bytes()).hexdigest() not in pins:
+        raise ValueError("Unverified research extractor")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -150,9 +161,7 @@ if __name__ == "__main__":
     parser.add_argument("--research-extractor", type=Path)
     args = parser.parse_args()
     if args.research_extractor:
-        pin = json.loads(LOCK.with_name("julie-research.json").read_text())
-        if hashlib.sha256(args.research_extractor.read_bytes()).hexdigest() != pin["windows_debug_sha256"]:
-            raise ValueError("Unverified research extractor")
+        verify_extractor(args.research_extractor)
         os.environ["JULIE_EXTRACT_BIN"] = str(args.research_extractor.resolve(strict=True))
     else:
         os.environ.pop("JULIE_EXTRACT_BIN", None)

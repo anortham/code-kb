@@ -455,7 +455,7 @@ impl EvidenceMap {
         &mut self,
         ws: &Workspace,
         conn: &Connection,
-        revision: &str,
+        previous: &mut crate::edit_check::PreviousFiles,
         path: &str,
         ranges: &[(usize, usize)],
         budget: &mut Budget,
@@ -493,8 +493,8 @@ impl EvidenceMap {
             self.limits.insert(EXTRA_CUT.into());
             return Ok(());
         }
-        let readers = crate::edit_check::with_previous_file(ws, revision, path, |old| {
-            let mut stmt = old.prepare("SELECT c.name,v.name,g.name,v.start_line FROM symbols v
+        let readers = previous.read(ws, path, |old| {
+            let mut stmt = old.prepare("SELECT c.name,v.name,g.name,v.start_line,v.signature FROM symbols v
                 JOIN symbols c ON c.symbol_id=v.parent_symbol_id AND c.kind='class' AND c.parent_symbol_id IS NULL
                 JOIN symbols g ON g.parent_symbol_id=c.symbol_id AND g.kind='property'
                 JOIN identifiers i ON i.path=v.path AND i.containing_symbol_id=g.symbol_id AND i.name=v.name
@@ -508,6 +508,7 @@ impl EvidenceMap {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)? as usize,
+                    r.get::<_,Option<String>>(4)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()
@@ -526,16 +527,20 @@ impl EvidenceMap {
            WHERE c.path=?1 AND c.kind='class' AND c.name=?2 AND c.parent_symbol_id IS NULL
            AND g.name=?4 AND g.kind='property' AND i.kind='member_access'
            AND json_extract(i.metadata_json,'$.receiver')='self' AND json_extract(i.metadata_json,'$.access')='read'
-           AND NOT EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=c.symbol_id AND name=?3)
+           AND (NOT EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=c.symbol_id AND name=?3)
+              OR ((SELECT count(*) FROM symbols WHERE parent_symbol_id=c.symbol_id AND name=?3)=1
+              AND EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=c.symbol_id AND name=?3
+              AND kind='variable' AND signature<>?5 AND start_line=?6)))
            AND (SELECT count(*) FROM symbols WHERE path=c.path AND name=c.name AND kind='class')=1 LIMIT 2")?;
-        for (owner, field, getter, line) in readers {
+        for (owner, field, getter, line, signature) in readers {
             if !ranges.iter().any(|&(a, b)| a <= line && line <= b) {
                 continue;
             }
             let ids = find
-                .query_map(params![path, owner, field, getter], |r| {
-                    r.get::<_, String>(0)
-                })?
+                .query_map(
+                    params![path, owner, field, getter, signature, line as i64],
+                    |r| r.get::<_, String>(0),
+                )?
                 .collect::<Result<Vec<_>, _>>()?;
             if self.pending.len() >= MAX_RESULT_LIMIT || budget.expired() {
                 self.limits.insert(EXTRA_CUT.into());
@@ -567,22 +572,20 @@ impl EvidenceMap {
         &mut self,
         ws: &Workspace,
         conn: &Connection,
-        revision: &str,
+        previous: &mut crate::edit_check::PreviousFiles,
         path: &str,
         ranges: &[(usize, usize)],
         budget: &mut Budget,
     ) -> Result<(), QueryError> {
         let mut stmt = conn.prepare(
-            "SELECT table_var.name,entry.name,entry.signature,entry.start_line,i.containing_symbol_id,
-                    json_extract(i.metadata_json,'$.dispatch_parameter.position')
+            "SELECT table_var.name,entry.key,entry.value ->> '$.value',entry.value ->> '$.line',i.containing_symbol_id,
+                    json_extract(i.metadata_json,'$.dispatch_parameter.position'),entry.value ->> '$.end'
              FROM symbols table_var
-             JOIN symbols entry ON entry.parent_symbol_id=table_var.symbol_id AND entry.kind='property'
+             JOIN json_each(table_var.metadata_json,'$.dispatch_entries') entry
              JOIN identifiers i ON i.path=table_var.path AND i.name=table_var.name
              WHERE table_var.path=?1 AND table_var.kind='variable' AND table_var.parent_symbol_id IS NULL
-             AND json_extract(table_var.metadata_json,'$.isConst')=1
              AND json_extract(i.metadata_json,'$.dispatch_parameter.position') IS NOT NULL
              AND (SELECT count(*) FROM symbols WHERE path=?1 AND name=table_var.name)=1
-             AND (SELECT count(*) FROM symbols WHERE parent_symbol_id=table_var.symbol_id AND name=entry.name)=1
              LIMIT 201")?;
         let entries = stmt
             .query_map([path], |r| {
@@ -593,6 +596,7 @@ impl EvidenceMap {
                     r.get::<_, i64>(3)? as usize,
                     r.get::<_, String>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)? as usize,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -603,26 +607,26 @@ impl EvidenceMap {
             self.limits.insert(EXTRA_CUT.into());
             return Ok(());
         }
-        let changed = crate::edit_check::with_previous_file(ws, revision, path, |old| {
-            let mut before=old.prepare("SELECT e.signature,e.start_line FROM symbols t JOIN symbols e ON e.parent_symbol_id=t.symbol_id
-                WHERE t.path=?1 AND t.name=?2 AND t.parent_symbol_id IS NULL AND t.kind='variable' AND e.kind='property' AND e.name=?3 LIMIT 2")?;
+        let changed = previous.read(ws, path, |old| {
+            let mut before=old.prepare("SELECT e.value ->> '$.value',e.value ->> '$.line',e.value ->> '$.end' FROM symbols t JOIN json_each(t.metadata_json,'$.dispatch_entries') e
+                WHERE t.path=?1 AND t.name=?2 AND t.parent_symbol_id IS NULL AND t.kind='variable' AND e.key=?3 LIMIT 2")?;
             let mut changed = Vec::new();
-            for (table, key, value, line, id, position) in entries {
-                if !self
+            for (table, key, value, line, id, position,end) in entries {
+                let Some(line)=self
                     .actual
                     .get(path)
-                    .is_some_and(|rs| rs.iter().any(|&(a, b)| a <= line && line <= b))
-                {
+                    .and_then(|rs| rs.iter().find_map(|&(a, b)| (a <= end && line <= b).then_some(line.max(a))))
+                else {
                     continue;
-                }
+                };
                 let values = before
                     .query_map(params![path, table, key], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize,r.get::<_,i64>(2)? as usize))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
-                if let [(previous, start)] = values.as_slice()
+                if let [(previous, start,end)] = values.as_slice()
                     && previous != &value
-                    && ranges.iter().any(|&(a, b)| a <= *start && *start <= b)
+                    && ranges.iter().any(|&(a, b)| a <= *end && *start <= b)
                 {
                     changed.push((key, line, id, position));
                 }

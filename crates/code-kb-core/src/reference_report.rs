@@ -3558,6 +3558,34 @@ impl<'a> Accounting<'a> {
                 false,
             )));
         }
+        if matches!(row.language.as_str(), "python" | "go")
+            && target.kind == "method"
+            && row.is_call()
+            && let (Some(caller), Some(receiver)) = (
+                row.caller_id.as_deref(),
+                row.namespace
+                    .first()
+                    .map(String::as_str)
+                    .or(row.receiver.as_deref()),
+            )
+            && is_plain_identifier(receiver)
+            && self.with_statement(
+                "SELECT 1 FROM symbols local
+                WHERE local.parent_symbol_id=?1 AND local.path=?2 AND local.name=?3
+                  AND local.kind IN ('variable','parameter') AND local.start_line <= ?4
+                  AND EXISTS(SELECT 1 FROM identifiers i WHERE i.path=local.path
+                    AND i.containing_symbol_id=?1 AND i.name=local.name AND i.kind='variable_ref'
+                    AND i.start_line>local.start_line AND i.start_line<=?4
+                    AND json_extract(i.metadata_json,'$.access') LIKE '%write%')",
+                |stmt| stmt.exists(params![caller, row.path, receiver, row.site_line as i64]),
+            )?
+        {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Unresolved,
+                "receiver was reassigned",
+                false,
+            )));
+        }
         if spec.group.len() == 1
             && (self.constructed_owner(row, target)? || self.python_field_owner(row, target)?)
         {

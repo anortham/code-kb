@@ -65,6 +65,7 @@ struct ParkedPrepare {
 
 pub struct McpServer {
     pub workspace: Workspace,
+    previous_files: code_kb_core::edit_check::PreviousFiles,
     pub db_path: PathBuf,
     pub explicit_db: Option<PathBuf>,
     pub _watcher: Option<WatcherHandle>,
@@ -238,6 +239,7 @@ impl McpServer {
         let telemetry_conn = open_global_telemetry_db().ok();
 
         Ok(Self {
+            previous_files: Default::default(),
             launch_root: workspace.canonical_root.clone(),
             workspace,
             db_path,
@@ -299,6 +301,7 @@ impl McpServer {
             .position(|parked| paths_equal(&parked.root, &workspace.canonical_root))
             .map(|index| self.parked.swap_remove(index).prepare);
         self.prepared = true;
+        self.previous_files = Default::default();
         self.workspace = workspace;
         self.db_path = db_path;
         self.reconcile = match parked {
@@ -1363,12 +1366,13 @@ impl McpServer {
                         Ok(page) => page,
                         Err(error) => return error,
                     };
-                    return match code_kb_core::test_selection::select_diff_tests(
+                    return match code_kb_core::test_selection::select_with_previous(
                         &self.workspace,
                         &conn,
                         depth,
                         offset,
                         limit,
+                        &mut self.previous_files,
                     ) {
                         Ok(report) => {
                             let baseline_paths = report
@@ -1638,6 +1642,7 @@ mod prepare_tests {
             panic!("controlled preparation panic")
         });
         let mut server = McpServer {
+            previous_files: Default::default(),
             workspace,
             db_path,
             explicit_db: None,
@@ -1804,6 +1809,7 @@ mod tests {
         drop(conn);
 
         let mut server = McpServer {
+            previous_files: Default::default(),
             launch_root: workspace.canonical_root.clone(),
             workspace,
             db_path,

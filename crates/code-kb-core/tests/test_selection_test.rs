@@ -672,7 +672,7 @@ fn inline_construction_requires_the_imported_owner() {
             ),
             (
                 "test_use.py",
-                "from unit import Unit\nfrom other import Other\ndef test_right():\n    assert Unit().count()\ndef test_wrong():\n    assert Other().count()\ndef test_factory(create):\n    assert create().count()\n",
+                "from unit import Unit\nfrom other import Other\ndef test_right():\n    assert Unit().count()\ndef test_wrong():\n    assert Other().count()\ndef test_factory(create):\n    assert create().count()\ndef test_shadow(Unit):\n    assert Unit().count()\ndef test_local():\n    obj = Unit()\n    assert obj.count()\ndef test_rebind():\n    obj = Unit()\n    obj = Other()\n    assert obj.count()\n",
             ),
             ("pytest.ini", "[pytest]\n"),
         ],
@@ -687,7 +687,7 @@ fn inline_construction_requires_the_imported_owner() {
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["test_right"],
+        ["test_right", "test_local"],
         "{page:#?}"
     );
 }
@@ -707,7 +707,7 @@ fn go_inline_literal_requires_the_imported_owner() {
             ),
             (
                 "use_test.go",
-                "package shop\nimport \"testing\"\nimport u \"example.org/shop/unit\"\nimport o \"example.org/shop/other\"\nfunc TestRight(t *testing.T) {\n if (u.Unit{}).Count()!=1 { t.Fail() }\n}\nfunc TestWrong(t *testing.T) {\n if (o.Unit{}).Count()!=1 { t.Fail() }\n}\n",
+                "package shop\nimport \"testing\"\nimport u \"example.org/shop/unit\"\nimport o \"example.org/shop/other\"\nfunc TestRight(t *testing.T) {\n if (u.Unit{}).Count()!=1 { t.Fail() }\n}\nfunc TestLocal(t *testing.T) {\n obj := u.Unit{}\n if obj.Count()!=1 { t.Fail() }\n}\nfunc TestWrong(t *testing.T) {\n if (o.Unit{}).Count()!=1 { t.Fail() }\n}\n",
             ),
         ],
         &[(
@@ -721,7 +721,7 @@ fn go_inline_literal_requires_the_imported_owner() {
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["TestRight"],
+        ["TestRight", "TestLocal"],
         "{page:#?}"
     );
 }
@@ -773,7 +773,7 @@ fn python_field_requires_matching_factory_and_no_override() {
                 ("price.py", &src),
                 (
                     "test_cart.py",
-                    "from price import Cart\ndef test_rate():\n    cart = Cart()\n    assert cart.rate.total()\n",
+                    "from price import Cart\ndef test_rate():\n    cart = Cart()\n    assert cart.rate.total()\ndef test_shadow(Cart):\n    cart = Cart()\n    assert cart.rate.total()\ndef test_write():\n    cart = Cart()\n    cart.rate = None\n    assert cart.rate.total()\n",
                 ),
                 ("pytest.ini", "[pytest]\n"),
             ],
@@ -781,6 +781,7 @@ fn python_field_requires_matching_factory_and_no_override() {
         );
         let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
         assert_eq!(page.tests.len(), expected, "{page:#?}");
+        assert!(page.tests.iter().all(|t| t.name == "test_rate"));
     }
 }
 
@@ -831,7 +832,7 @@ fn dispatch_keys_require_matching_literal_and_runner() {
             &[("api.js", &src.replace("yes: up", "yes: down"))],
         );
         let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
-        let facts:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM identifiers WHERE json_extract(metadata_json,'$.dispatch_parameter.position')=0)",[],|r|r.get(0)).unwrap();
+        let facts:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM symbols WHERE json_type(metadata_json,'$.dispatch_entries')='object')",[],|r|r.get(0)).unwrap();
         if configured && facts {
             assert_eq!(
                 page.tests
@@ -888,4 +889,146 @@ fn go_wrapper_checks_module_boundaries_replacements_and_build_variants() {
         let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
         assert_eq!(page.tests.len(), expected, "{extra_path} {page:#?}");
     }
+}
+
+#[test]
+fn previous_index_tracks_head_and_expires_with_the_session() {
+    use code_kb_core::test_selection::select_with_previous;
+    let source =
+        "class Card:\n    fee = 5\n    @property\n    def cost(self):\n        return self.fee\n";
+    let edit = source.replace("fee = 5", "fee = 2 + 3");
+    let (temp, ws, conn) = changed(
+        &[
+            ("card.py", source),
+            (
+                "test_card.py",
+                "from card import Card\n\ndef test_cost():\n    card = Card()\n    assert card.cost == 5\n",
+            ),
+        ],
+        &[("card.py", &edit)],
+    );
+    let mut cache = Default::default();
+    let check = temp.path().join(".code-kb/check");
+    let selected = |cache: &mut _| {
+        select_with_previous(&ws, &conn, 2, 0, 3, cache)
+            .unwrap()
+            .tests
+    };
+    assert_eq!(selected(&mut cache)[0].name, "test_cost");
+    let index = fs::read_dir(&check)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("base.db");
+    assert!(index.exists());
+    assert_eq!(selected(&mut cache)[0].name, "test_cost");
+    assert!(index.exists());
+    git(temp.path(), &["commit", "-qam", "new base"]);
+    assert!(selected(&mut cache).is_empty());
+    assert!(!index.exists());
+    write_files(temp.path(), &[("card.py", source)]);
+    drop(conn);
+    let db = temp.path().join(".code-kb/artifact.db");
+    scan_workspace(&ws, &db, true).unwrap();
+    let conn = open_read_only(&db).unwrap();
+    assert_eq!(
+        select_with_previous(&ws, &conn, 2, 0, 3, &mut cache)
+            .unwrap()
+            .tests
+            .len(),
+        1
+    );
+    drop(cache);
+    assert!(!check.exists());
+}
+
+#[test]
+fn custom_allocation_requires_every_return_to_keep_the_allocated_instance() {
+    for (statement, safe) in [
+        ("item.count = 1", true),
+        ("item = Other()", false),
+        ("if flag: return Other()", false),
+    ] {
+        let src = format!(
+            "class Box:\n    def __new__(cls, flag):\n        item = object.__new__(cls)\n        {statement}\n        return item\n    def size(self):\n        return 2\n\nclass Other:\n    def size(self):\n        return 4\n"
+        );
+        let (_temp, ws, conn) = changed(
+            &[
+                ("box.py", &src),
+                (
+                    "test_box.py",
+                    "from box import Box\n\ndef test_size():\n    assert Box(True).size() == 2\n",
+                ),
+            ],
+            &[("box.py", &src.replace("return 2", "return 3"))],
+        );
+        let result = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+        let marked:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM symbols WHERE json_extract(metadata_json,'$.returns_allocation')=1)",[],|r|r.get(0)).unwrap();
+        assert_eq!(
+            result.tests.len(),
+            usize::from(safe && marked),
+            "{statement} {result:#?}"
+        );
+    }
+}
+
+#[test]
+fn static_dispatch_matches_one_literal_across_script_languages() {
+    for ext in ["js", "jsx", "ts", "tsx"] {
+        let path = format!("format.{ext}");
+        let test = format!("format.test.{ext}");
+        let src = "const copy = x => x;\nconst table = { red: copy, blue: copy };\nexport function paint(key) { return table[key](1); }\n";
+        let suite = format!(
+            "import {{ test }} from 'vitest';\nimport {{paint}} from './format.{ext}';\ntest('warm', () => paint('red'));\ntest('cold', () => paint('blue'));\ntest('unknown', () => paint(process.env.KEY));\n"
+        );
+        let (_temp, ws, conn) = changed(
+            &[
+                ("package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+                (&path, src),
+                (&test, &suite),
+            ],
+            &[(&path, &src.replace("red: copy", "red: x => x + 1"))],
+        );
+        let result = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+        let marked:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM symbols WHERE json_type(metadata_json,'$.dispatch_entries')='object')",[],|r|r.get(0)).unwrap();
+        if marked {
+            assert_eq!(
+                result
+                    .tests
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["warm"],
+                "{ext} {result:#?}"
+            );
+        } else {
+            assert!(result.tests.is_empty(), "{ext} {result:#?}");
+        }
+    }
+}
+
+#[test]
+fn go_local_reassignment_drops_construction_proof() {
+    let src = "package box\ntype Item struct{}\nfunc (Item) Size() int { return 1 }\n";
+    let (_temp, ws, conn) = changed(
+        &[
+            ("go.mod", "module example.org/box\n\ngo 1.21\n"),
+            ("item.go", src),
+            (
+                "item_test.go",
+                "package box\nimport \"testing\"\nfunc TestLocal(t *testing.T) {\n item := Item{}\n if item.Size()!=1 { t.Fail() }\n}\nfunc TestInline(t *testing.T) { if (Item{}).Size()!=1 { t.Fail() } }\nfunc TestRebind(t *testing.T) {\n var item interface{ Size() int } = Item{}\n item = other{}\n if item.Size()!=2 { t.Fail() }\n}\ntype other struct{}\nfunc (other) Size() int { return 2 }\n",
+            ),
+        ],
+        &[("item.go", &src.replace("return 1", "return 3"))],
+    );
+    let result = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    let mut names = result
+        .tests
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["TestInline", "TestLocal"], "{result:#?}");
 }

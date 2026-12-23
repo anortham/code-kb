@@ -1661,6 +1661,9 @@ impl CommandFinder {
                 Some(part) => format!("npx mocha {path} --fgrep \"{}\"", double_quoted(part)),
                 None => format!("npx mocha {path}"),
             },
+            Runner::NodeTest if matches!(test.path.rsplit_once('.'), Some((_, "jsx" | "tsx"))) => {
+                return None;
+            }
             Runner::NodeTest => format!(
                 "node --test-name-pattern \"{}\" {path}",
                 double_quoted(&format!("^{}$", name_pattern(&parts)))
@@ -2568,6 +2571,14 @@ mod tests {
             run("sub/run_test.go").as_deref(),
             Some("cd sub && go test ./. -run '^TestRun$'")
         );
+    }
+
+    #[test]
+    fn plain_node_cannot_load_jsx_or_tsx() {
+        let files = [("package.json", r#"{"scripts":{"test":"node --test"}}"#)];
+        for path in ["a.test.jsx", "a.test.tsx"] {
+            assert!(script(&files, path, "renders").is_none());
+        }
     }
 
     #[test]

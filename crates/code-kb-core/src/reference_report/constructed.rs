@@ -7,10 +7,9 @@ impl Accounting<'_> {
         target: &Symbol,
     ) -> Result<bool, QueryError> {
         if !matches!(row.language.as_str(), "go" | "python")
-            || !row
-                .receiver
-                .as_deref()
-                .is_some_and(|r| r.ends_with([')', '}']))
+            || !row.receiver.as_deref().is_some_and(|r| {
+                r.ends_with([')', '}']) || (row.language == "go" && is_plain_identifier(r))
+            })
             || !row.is_call()
             || target.kind != "method"
             || row.language != target.language
@@ -38,9 +37,29 @@ impl Accounting<'_> {
                 {
                     return Ok(false);
                 }
-                self.python_class_binding(&row.path, class, owner)
+                self.python_class_binding(row, class, owner)
             }
             "go" => {
+                if is_plain_identifier(receiver) {
+                    let Some(caller) = row.caller_id.as_deref() else {
+                        return Ok(false);
+                    };
+                    let types=self.with_statement(
+                        "SELECT t.resolved_type FROM symbols v JOIN type_facts t ON t.symbol_id=v.symbol_id
+                         WHERE v.path=?1 AND v.parent_symbol_id=?2 AND v.name=?3 AND v.kind='variable'
+                         AND v.start_line<?4 AND instr(replace(v.signature,' ',''),v.name||':='||t.resolved_type||'{')=1
+                         AND (SELECT count(*) FROM symbols WHERE parent_symbol_id=?2 AND name=?3)=1 LIMIT 2",
+                        |s|s.query_map(params![row.path,caller,receiver,row.site_line as i64],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>())?;
+                    let [ty] = types.as_slice() else {
+                        return Ok(false);
+                    };
+                    let Some((alias, name)) = ty.split_once('.') else {
+                        return Ok(false);
+                    };
+                    return Ok(
+                        name == parent.name && self.go_package_target(row, alias, name, owner)?
+                    );
+                }
                 let literal = receiver
                     .strip_prefix('(')
                     .and_then(|s| s.strip_suffix(')'))
@@ -72,18 +91,28 @@ impl Accounting<'_> {
 
     fn python_class_binding(
         &mut self,
-        path: &str,
+        row: &NameRow,
         class: &str,
         owner: &str,
     ) -> Result<bool, QueryError> {
+        let path = &row.path;
+        if let Some(caller) = row.caller_id.as_deref()
+            && self.with_statement(SHADOW_IN_CHAIN_SQL, |stmt| {
+                stmt.exists(params![caller, class, path, false, row.site_line as i64])
+            })?
+        {
+            return Ok(false);
+        }
         let ids = self.imported_definitions(path, "python", class)?;
         if ids.as_slice() != [owner] {
             return Ok(false);
         }
         self.with_statement("SELECT 1 FROM symbols WHERE path=?1 AND name=?2
-            AND kind='import' AND json_extract(metadata_json,'$.importedName')=?2
-            AND (SELECT count(*) FROM symbols WHERE path=?1 AND name=?2)=1
-            AND NOT EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=?3 AND name IN ('__new__','__getattribute__'))",
+            AND kind='import' AND parent_symbol_id IS NULL AND json_extract(metadata_json,'$.importedName')=?2
+            AND (SELECT count(*) FROM symbols WHERE path=?1 AND name=?2 AND parent_symbol_id IS NULL)=1
+            AND NOT EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=?3 AND (name='__getattribute__'
+              OR (name='__new__' AND json_extract(metadata_json,'$.returns_allocation') IS NOT 1)))
+            AND (SELECT count(*) FROM symbols WHERE parent_symbol_id=?3 AND name='__new__')<=1",
             |s|s.exists(params![path,class,owner]))
     }
 
@@ -182,7 +211,7 @@ impl Accounting<'_> {
         let [(name, id)] = roots.as_slice() else {
             return Ok(false);
         };
-        if !self.python_class_binding(&row.path, name, id)? {
+        if !self.python_class_binding(row, name, id)? {
             return Ok(false);
         }
         self.with_statement(

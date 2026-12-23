@@ -46,6 +46,28 @@ pub(super) struct Git {
 }
 
 impl Git {
+    pub(super) fn selection_base(root: &Path) -> Result<(Self, String), EditCheckError> {
+        let git = Self { root: root.into() };
+        let out = git.output(&[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            "HEAD^{commit}",
+        ])?;
+        let answer = String::from_utf8_lossy(&out.stdout);
+        let mut lines = answer.lines();
+        if lines.next() != Some("true") {
+            return Err(EditCheckError::NotARepository(root.display().to_string()));
+        }
+        let base = match lines.next() {
+            Some(sha) if out.status.success() => sha.to_owned(),
+            _ => git.empty_tree()?,
+        };
+        Ok((git, base))
+    }
+
     pub(super) fn open(root: &Path) -> Result<Self, EditCheckError> {
         let git = Git {
             root: root.to_path_buf(),

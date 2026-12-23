@@ -592,10 +592,30 @@ pub fn select_diff_tests(
     offset: usize,
     limit: usize,
 ) -> Result<SelectionReport, OpError> {
+    select_with_previous(
+        workspace,
+        conn,
+        depth,
+        offset,
+        limit,
+        &mut Default::default(),
+    )
+}
+
+/// Reuse the old side of the diff across requests in one server.
+pub fn select_with_previous(
+    workspace: &Workspace,
+    conn: &Connection,
+    depth: usize,
+    offset: usize,
+    limit: usize,
+    previous: &mut edit_check::PreviousFiles,
+) -> Result<SelectionReport, OpError> {
     queries::validate_result_page(offset, limit)?;
     let depth = if depth == 0 { 2 } else { depth.min(5) };
     let _snapshot = db::read_snapshot(conn).map_err(QueryError::from)?;
     let diff = edit_check::selection_diff(&workspace.root)?;
+    previous.prepare(workspace, diff.revision);
     let changes = diff.touched;
     let mut page = SelectionReport {
         clean: changes.is_empty() && !diff.incomplete,
@@ -636,12 +656,12 @@ pub fn select_diff_tests(
             break;
         }
         if path.ends_with(".py") {
-            map.previous_values(workspace, conn, &diff.revision, path, ranges, &mut budget)?;
+            map.previous_values(workspace, conn, previous, path, ranges, &mut budget)?;
         } else if matches!(
             path.rsplit_once('.').map(|(_, ext)| ext),
             Some("js" | "jsx" | "ts" | "tsx" | "cjs" | "mjs")
         ) {
-            map.dispatch_values(workspace, conn, &diff.revision, path, ranges, &mut budget)?;
+            map.dispatch_values(workspace, conn, previous, path, ranges, &mut budget)?;
         }
     }
     if !tests.is_empty()

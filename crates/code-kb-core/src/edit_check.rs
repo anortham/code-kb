@@ -103,11 +103,7 @@ pub fn require_repository(root: &Path) -> Result<(), EditCheckError> {
 pub fn uncommitted_changes(
     root: &Path,
 ) -> Result<BTreeMap<String, Vec<(usize, usize)>>, EditCheckError> {
-    let git = Git::open(root)?;
-    let base = match git.resolve("HEAD")? {
-        Some(sha) => sha,
-        None => git.empty_tree()?,
-    };
+    let (git, base) = Git::selection_base(root)?;
     let files = git.changed_files(&base)?;
     let mut touched = git.touched_lines(&base, &files)?;
     Ok(files
@@ -1143,28 +1139,76 @@ fn refresh_files(
     }
 }
 
-pub(crate) fn with_previous_file<T>(
-    workspace: &Workspace,
-    revision: &str,
-    path: &str,
-    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-) -> Result<Option<T>, EditCheckError> {
-    let git = Git::open(&workspace.root)?;
-    let base = Base {
-        diff_base: revision.into(),
-        commit: Some(revision.into()),
-        rev: short(revision),
-        source: BaseSource::Head,
-    };
-    let file = ChangedFile {
-        path: path.into(),
-        base_path: Some(path.into()),
-        untracked: false,
-    };
-    let Some(index) = BaseIndex::build(&git, workspace, &base, &[file])? else {
-        return Ok(None);
-    };
-    Ok(Some(read(&index.conn).map_err(QueryError::from)?))
+/// Session-owned side indexes. Only immutable Git inputs can be reused.
+#[derive(Default)]
+pub struct PreviousFiles {
+    root: PathBuf,
+    revision: String,
+    extractor: Option<(PathBuf, SystemTime)>,
+    files: HashMap<String, CheckFolder>,
+}
+
+impl PreviousFiles {
+    pub(crate) fn prepare(&mut self, workspace: &Workspace, revision: String) {
+        let extractor = sync::find_julie_extract_binary().and_then(|path| {
+            let modified = path.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        });
+        if self.root != workspace.canonical_root
+            || self.revision != revision
+            || extractor.is_none()
+            || self.extractor != extractor
+        {
+            self.files.clear();
+            self.root = workspace.canonical_root.clone();
+            self.revision = revision;
+            self.extractor = extractor;
+        }
+    }
+    pub(crate) fn read<T>(
+        &mut self,
+        workspace: &Workspace,
+        path: &str,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, EditCheckError> {
+        if let Some(folder) = self.files.get(path)
+            && let Ok(conn) = open_read_only(&folder.path.join("base.db"))
+        {
+            return Ok(Some(read(&conn).map_err(QueryError::from)?));
+        }
+        self.files.remove(path);
+        let revision = self.revision.as_str();
+        let git = Git::open(&workspace.root)?;
+        let base = Base {
+            diff_base: revision.into(),
+            commit: Some(revision.into()),
+            rev: short(revision),
+            source: BaseSource::Head,
+        };
+        let file = ChangedFile {
+            path: path.into(),
+            base_path: Some(path.into()),
+            untracked: false,
+        };
+        let parent = workspace.canonical_root.join(".code-kb/check");
+        std::fs::create_dir_all(&parent)?;
+        sweep_stale(&parent);
+        let folder = CheckFolder {
+            path: tempfile::Builder::new()
+                .prefix("selection-")
+                .tempdir_in(parent)?
+                .keep(),
+        };
+        let Some(index) = BaseIndex::build_in(&git, &base, &[file], folder)? else {
+            return Ok(None);
+        };
+        let value = read(&index.conn).map_err(QueryError::from)?;
+        drop(index.conn);
+        if self.files.len() < 5 {
+            self.files.insert(path.into(), index._folder);
+        }
+        Ok(Some(value))
+    }
 }
 
 /// The index of the changed files as they were at the base revision. It lives in a folder under
@@ -1197,10 +1241,23 @@ impl BaseIndex {
         base: &Base,
         files: &[ChangedFile],
     ) -> Result<Option<Self>, EditCheckError> {
+        Self::build_in(
+            git,
+            base,
+            files,
+            CheckFolder::create(&workspace.canonical_root)?,
+        )
+    }
+
+    fn build_in(
+        git: &Git,
+        base: &Base,
+        files: &[ChangedFile],
+        folder: CheckFolder,
+    ) -> Result<Option<Self>, EditCheckError> {
         let Some(commit) = base.commit.as_deref() else {
             return Ok(None);
         };
-        let folder = CheckFolder::create(&workspace.canonical_root)?;
         let tree = folder.path.join("tree");
         let mut written = 0;
         for file in files {

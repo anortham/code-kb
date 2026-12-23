@@ -198,8 +198,7 @@ def runner_command(command):
     )
 
 
-def measure(binary, root, probe, observe=None):
-    case = {"runner": probe.runner}
+def prepare_project(root, probe):
     for name, source in probe.files.items():
         path = root / name
         path.parent.mkdir(exist_ok=True)
@@ -210,6 +209,11 @@ def measure(binary, root, probe, observe=None):
              "-c", "core.autocrlf=false", *args],
             cwd=root, check=True, timeout=30,
         )
+
+
+def measure(binary, root, probe, observe=None):
+    case = {"runner": probe.runner}
+    prepare_project(root, probe)
     for edit, changes in probe.variants():
         for name, source in changes.items():
             (root / name).write_text(source, encoding="utf-8")
