@@ -832,18 +832,75 @@ fn dispatch_keys_require_matching_literal_and_runner() {
             &[("api.js", &src.replacen("yes: up", "yes: down", 1))],
         );
         let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
-        let facts:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM symbols WHERE json_type(metadata_json,'$.dispatch_entries')='object')",[],|r|r.get(0)).unwrap();
-        if configured && facts {
-            assert_eq!(
-                page.tests
-                    .iter()
-                    .map(|t| t.name.as_str())
-                    .collect::<Vec<_>>(),
-                ["one"],
-                "{page:#?}"
-            );
-        } else {
-            assert!(page.tests.is_empty(), "{page:#?}");
+        assert_eq!(
+            page.tests
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["one"],
+            "{page:#?}"
+        );
+        assert!(
+            page.tests[0]
+                .command
+                .as_deref()
+                .unwrap()
+                .starts_with("node --test-name-pattern ")
+        );
+    }
+}
+
+#[test]
+fn direct_node_tests_need_an_unambiguous_import_or_runner() {
+    for (package, binding, expected) in [
+        ("{}", "const test = require('node:test');", true),
+        ("{}", "import {test} from 'node:test';", true),
+        ("{}", "import test from 'node:test';", true),
+        ("{}", "// const test = require('node:test');", false),
+        ("{}", "const test = require('./runner');", false),
+        (
+            "{}",
+            "const require = () => () => {}; const test = require('node:test');",
+            false,
+        ),
+        ("{}", "let test = require('node:test'); test = fake;", false),
+        ("{", "const test = require('node:test');", false),
+        ("{}", "import {mock as test} from 'node:test';", false),
+        ("{}", "import {test as other} from 'node:test';", false),
+        (
+            r#"{"scripts":{"test":"custom"}}"#,
+            "const test = require('node:test');",
+            false,
+        ),
+        (
+            r#"{"scripts":{"test":"jest"}}"#,
+            "const test = require('node:test');",
+            false,
+        ),
+    ] {
+        let src = "function route() {return 1;}\nmodule.exports = {route};\n";
+        let test = format!(
+            "{binding}\nconst {{route}} = require('./api');\ntest('one', () => route());\n"
+        );
+        let (_temp, workspace, conn) = changed(
+            &[
+                ("package.json", r#"{"scripts":{"test":"vitest"}}"#),
+                ("pkg/package.json", package),
+                ("pkg/api.js", src),
+                ("pkg/api.test.js", &test),
+            ],
+            &[("pkg/api.js", &src.replace("return 1", "return 2"))],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        assert_eq!(
+            page.tests.len(),
+            usize::from(expected),
+            "{binding} {package} {page:#?}"
+        );
+        if expected {
+            let command = page.tests[0].command.as_deref().unwrap();
+            assert!(command.contains("node --test-name-pattern "), "{page:#?}");
+            assert!(command.ends_with(" api.test.js"), "{page:#?}");
         }
     }
 }
@@ -1082,4 +1139,69 @@ fn python_stubs_cannot_supply_a_body_or_hide_a_direct_module_binding() {
     );
     let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
     assert!(page.tests.is_empty(), "{page:#?}");
+}
+#[test]
+fn python_package_alias_uses_only_the_named_wildcard_export() {
+    let tests = "import pkg as p\ndef test_alias():\n    assert p.cost()==1\n";
+    let source = "__all__ = ['cost']\ndef cost():\n    return 1\n";
+    for (stub, init, list, caller, expected) in [
+        (false, "from .item import *\n", source, tests, true),
+        (true, "from .item import *\n", source, tests, true),
+        (
+            false,
+            "from .item import *\n",
+            "__all__ = ['cost']\n__all__.clear()\ndef cost():\n    return 1\n",
+            tests,
+            false,
+        ),
+        (false, "from .other import *\n", source, tests, false),
+        (
+            false,
+            "from .item import *\nfrom .other import *\n",
+            source,
+            tests,
+            false,
+        ),
+        (
+            false,
+            "from .item import *\n",
+            "__all__ = []\ndef cost():\n    return 1\n",
+            tests,
+            false,
+        ),
+        (
+            false,
+            "from .item import *\n",
+            "__all__ = names()\ndef cost():\n    return 1\n",
+            tests,
+            false,
+        ),
+        (
+            false,
+            "from .item import *\n",
+            source,
+            "from pkg import other as p\ndef test_alias():\n    assert p.cost()==3\n",
+            false,
+        ),
+    ] {
+        let mut files = vec![
+            ("pkg/__init__.py", init),
+            ("pkg/item.py", list),
+            ("pkg/other.py", "def cost():\n    return 3\n"),
+            ("test_use.py", caller),
+        ];
+        if stub {
+            files.push(("pkg/item.pyi", "def cost() -> int: ...\n"));
+        }
+        let (_temp, ws, conn) = changed(
+            &files,
+            &[("pkg/item.py", &list.replace("return 1", "return 2"))],
+        );
+        let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+        assert_eq!(
+            page.tests.iter().any(|t| t.name == "test_alias"),
+            expected,
+            "{files:?} {page:#?}"
+        );
+    }
 }

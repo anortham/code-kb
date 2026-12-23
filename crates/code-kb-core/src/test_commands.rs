@@ -227,6 +227,7 @@ struct Cargo {
 struct PackageJson {
     runner: Option<Runner>,
     has_test_script: bool,
+    accepts_node_import: bool,
 }
 
 struct Folder {
@@ -400,9 +401,15 @@ impl Folder {
                 workspace: has_workspace(&toml),
             }),
             go_mod: has("go.mod"),
-            package_json: text("package.json").map(|json| PackageJson {
-                runner: runner(&json),
-                has_test_script: has_test_script(&json),
+            package_json: text("package.json").map(|text| {
+                let json = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+                let runner = runner(&json);
+                let has_test_script = has_test_script(&json);
+                PackageJson {
+                    runner,
+                    has_test_script,
+                    accepts_node_import: json.is_object() && !has_test_script && runner.is_none(),
+                }
             }),
             build: if maven {
                 Some(Build::Maven)
@@ -733,8 +740,7 @@ fn gradle_test_command(
     format!("{} test", gradle_tool(windows, dir, gradlew, gradlew_bat))
 }
 
-fn runner(package_json: &str) -> Option<Runner> {
-    let json: serde_json::Value = serde_json::from_str(package_json).ok()?;
+fn runner(json: &serde_json::Value) -> Option<Runner> {
     let script = json["scripts"]["test"].as_str().unwrap_or_default();
     let uses = |name: &str| {
         ["devDependencies", "dependencies"]
@@ -755,16 +761,11 @@ fn runner(package_json: &str) -> Option<Runner> {
     }
 }
 
-fn has_test_script(package_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(package_json)
-        .ok()
-        .and_then(|json| {
-            json["scripts"]["test"]
-                .as_str()
-                .map(str::trim)
-                .map(str::to_string)
-        })
-        .is_some_and(|script| !script.is_empty() && !is_npm_placeholder_script(&script))
+fn has_test_script(json: &serde_json::Value) -> bool {
+    json["scripts"]["test"]
+        .as_str()
+        .map(str::trim)
+        .is_some_and(|script| !script.is_empty() && !is_npm_placeholder_script(script))
 }
 
 /// Whether `script` is the test script that `npm init` writes, which runs no test and fails.
@@ -1648,13 +1649,29 @@ impl CommandFinder {
         })
     }
 
+    pub(crate) fn node_test_command(&mut self, test: &TestSpec) -> Option<String> {
+        self.script_command(test, true)
+    }
+
     fn script(&mut self, test: &TestSpec) -> Option<String> {
+        self.script_command(test, false)
+    }
+
+    fn script_command(&mut self, test: &TestSpec, imports_node: bool) -> Option<String> {
         let (dir, package) =
             self.nearest(parent_dir(test.path), |folder| folder.package_json.clone())?;
+        let runner = if imports_node {
+            if !package.accepts_node_import && !matches!(package.runner, Some(Runner::NodeTest)) {
+                return None;
+            }
+            Runner::NodeTest
+        } else {
+            package.runner?
+        };
         let path = shell_word(relative(&dir, test.path));
         let parts = literal_parts(test.name);
         let pattern = || double_quoted(&name_pattern(&parts));
-        let command = match package.runner? {
+        let command = match runner {
             Runner::Vitest => format!("npx vitest run {path} -t \"{}\"", pattern()),
             Runner::Jest => format!("npx jest --runTestsByPath {path} -t \"{}\"", pattern()),
             Runner::Mocha => match longest_literal(&parts) {

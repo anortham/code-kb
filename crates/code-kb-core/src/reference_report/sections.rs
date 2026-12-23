@@ -3664,7 +3664,7 @@ fn with_commands(
     let mut bases = TestCaseBases::new(conn)?;
     let mut rows = Vec::with_capacity(tests.len());
     for (test, name_only) in tests {
-        let command = test_command(&mut finder, &mut bases, load, &test, false)?;
+        let command = test_command(conn, &mut finder, &mut bases, load, &test, false)?;
         rows.push(CallingTest {
             reason: None,
             command,
@@ -3695,7 +3695,7 @@ fn selection_with_commands(
                 Some("Multiple tests start at this location.".to_string()),
             )
         } else {
-            let command = test_command(&mut finder, &mut bases, load, &test, true)?;
+            let command = test_command(conn, &mut finder, &mut bases, load, &test, true)?;
             let reason = command
                 .is_none()
                 .then(|| "No safe test-specific command is known for this runner.".to_string());
@@ -3737,7 +3737,7 @@ fn selection_with_commands(
             if test.id != id {
                 continue;
             }
-            if test_command(&mut finder, &mut bases, load, &test, true)?.as_deref()
+            if test_command(conn, &mut finder, &mut bases, load, &test, true)?.as_deref()
                 == selected.command.as_deref()
             {
                 command_collisions.insert(selected.symbol_id.clone());
@@ -3784,7 +3784,34 @@ fn selection_with_commands(
     Ok(rows)
 }
 
+fn imports_node_test(conn: &Connection, id: &str) -> Result<bool, QueryError> {
+    let mut statement = conn.prepare(
+        "SELECT COUNT(*) = 1 AND COALESCE(MAX(
+            i.start_byte < t.start_byte
+            AND json_extract(i.metadata_json, '$.source') = 'node:test'
+            AND NOT COALESCE(json_extract(i.metadata_json, '$.isTypeOnly'), 0)
+            AND NOT EXISTS (
+                SELECT 1 FROM symbols local
+                WHERE local.file_id = t.file_id AND local.parent_symbol_id IS NULL
+                  AND local.symbol_id <> i.symbol_id AND local.name IN ('test', 'require'))
+            AND NOT EXISTS (
+                SELECT 1 FROM identifiers ref
+                WHERE ref.file_id = t.file_id AND ref.name IN ('test', 'require')
+                  AND ref.start_byte < t.start_byte AND json_extract(ref.metadata_json, '$.access') = 'write')
+            AND (json_extract(i.metadata_json, '$.isDefault') = 1
+              OR json_extract(i.metadata_json, '$.importedName') = 'test'
+              OR (json_extract(i.metadata_json, '$.isCommonJS') = 1
+                  AND json_extract(i.metadata_json, '$.importedName') IS NULL))
+         ), 0)
+         FROM symbols t JOIN symbols i ON i.path = t.path AND i.name = 'test'
+         WHERE t.symbol_id = ?1 AND t.signature GLOB 'test(*'
+           AND i.kind = 'import' AND i.parent_symbol_id IS NULL",
+    )?;
+    Ok(statement.query_row([id], |row| row.get(0))?)
+}
+
 fn test_command(
+    conn: &Connection,
     finder: &mut CommandFinder,
     bases: &mut TestCaseBases,
     load: &mut rusqlite::Statement,
@@ -3817,6 +3844,13 @@ fn test_command(
         module: module.as_deref(),
         groups: &groups,
     };
+    if test.is_test
+        && test.parent_id.is_none()
+        && matches!(test.language.as_str(), "javascript" | "typescript")
+        && imports_node_test(conn, &test.id)?
+    {
+        return Ok(finder.node_test_command(&spec));
+    }
     if selection {
         let fully_qualified_name = dotnet_test_name(load, test, &classes)?;
         Ok(finder.selection_command(&spec, fully_qualified_name.as_deref()))

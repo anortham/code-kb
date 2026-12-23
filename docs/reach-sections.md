@@ -359,8 +359,10 @@ compiles it and runs nothing). JavaScript and TypeScript follow the nearest `pac
 `npx vitest run path -t "name"`, `npx jest --runTestsByPath path -t "name"`, or
 `npx mocha path --fgrep "name"`, `node --test` in `scripts.test` gives
 `node --test-name-pattern "^name$" path` (the anchors stop `plain one` from also running
-`plain one more`), and anything else gives no command; `path` is
-relative to that folder. `jest` reads a bare path as a regular expression and `node --test`
+`plain one more`). The path is relative to that folder.
+For a top-level `test(...)`, an indexed `node:test` import can also supply this focused command.
+The nearest package must be valid and have no competing runner or custom test script.
+A shadowed binding or an earlier write prevents inference. The import alone cannot select a broader suite. `jest` reads a bare path as a regular expression and `node --test`
 reads it as a glob, so a path with `( ) [ ] + $` or `{ } * ? !` could run 0 tests;
 `--runTestsByPath` and running the file itself avoid that. Java, Kotlin, and Scala are
 `mvn test -Dtest=pkg.Class#name` under a `pom.xml`, `./gradlew test --tests 'Class.name'` under

@@ -518,13 +518,14 @@ The final Linux gate at `5f998c4` passes all 42 language IDs and 1,889 workspace
 
 The Windows NTFS gate at `f355247` also passes all 42 language IDs and 1,865 Rust tests. Platform counts and declared plugin skips are retained in the verification record. These fixture results establish tested cases, not complete grammar or agent-task performance for every language.
 
-### Test selection evidence on Julie 3.15
+### Test selection evidence on Julie 3.16
 
 The 42-language inventory includes Python as the only consumer of sibling
 `.pyi` declarations. For a top-level function, a directly imported runtime
 definition can account for its matching stub. A package alias also needs a
 single wildcard re-export and a literal `__all__` that includes the function.
-Dynamic exports and ambiguous bindings stay unproven. Nested declarations,
+A same-name function in a sibling module does not override that package export.
+A second export, a write to the list or an ambiguous binding prevents this proof. Nested declarations,
 nonstandard import roots and stub-only modules have no new proof.
 
 For inline calls, the report checks Python calls on directly imported classes
@@ -555,6 +556,8 @@ Julie 3.16.0 checks top-level constant objects with unique plain keys.
 It compares identifier and function values, including arrow functions.
 The table must fit in 16 KiB and have at most 200 entries.
 TypeScript and TSX recognize direct destructured imports from a literal CommonJS module.
+For JavaScript and TypeScript, an indexed import of `test` from `node:test` can supply the focused runner.
+The nearest package must be valid and have no conflicting runner or test script.
 A plain Node command cannot run JSX or TSX tests. Use a configured runner that supports them.
 Dynamic keys, indirect tables and equivalent constructs in other languages
 have no new proof. Runner configuration remains a separate requirement.

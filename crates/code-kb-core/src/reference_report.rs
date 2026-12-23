@@ -4393,21 +4393,18 @@ impl<'a> Accounting<'a> {
         )?;
         Ok(direct
             && self
-                .python_runtime_peer(&row.path, &target.name, &target.name, &stub)?
+                .python_runtime_binding(&row.path, &target.name, &target.name, &target.path)?
                 .as_deref()
                 == Some(target.symbol_id.as_str()))
     }
 
-    fn python_runtime_peer(
+    fn python_runtime_binding(
         &self,
         importer: &str,
         binding: &str,
         name: &str,
-        stub: &str,
+        runtime: &str,
     ) -> Result<Option<String>, QueryError> {
-        let Some(runtime) = stub.strip_suffix('i').filter(|p| p.ends_with(".py")) else {
-            return Ok(None);
-        };
         let Some(module) = runtime.strip_suffix(".py") else {
             return Ok(None);
         };
@@ -4420,10 +4417,12 @@ impl<'a> Accounting<'a> {
         let module = module.replace('/', ".");
         let (package, leaf) = module.rsplit_once('.').unwrap_or(("", &module));
         let source = self.with_statement(
-            "SELECT CASE WHEN kind='import' AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.source') END FROM symbols
+            "SELECT CASE WHEN kind='import' AND parent_symbol_id IS NULL AND json_valid(metadata_json)
+                  AND (signature LIKE 'import %' OR (?2=?3 AND json_extract(metadata_json,'$.importedName')=?3))
+                  THEN json_extract(metadata_json,'$.source') END FROM symbols
              WHERE path=?1 AND name=?2 LIMIT 2",
             |stmt| {
-                stmt.query_map(params![importer, binding], |r| {
+                stmt.query_map(params![importer, binding, name], |r| {
                     r.get::<_, Option<String>>(0)
                 })?
                 .collect::<Result<Vec<_>, _>>()
@@ -4445,7 +4444,11 @@ impl<'a> Accounting<'a> {
                 return Ok(None);
             }
             let literal = self.with_statement(
-                "SELECT signature FROM symbols WHERE path=?1 AND name='__all__' LIMIT 2",
+                "SELECT signature FROM symbols s WHERE s.path=?1 AND s.name='__all__'
+                   AND s.parent_symbol_id IS NULL AND s.kind='variable'
+                   AND NOT EXISTS (SELECT 1 FROM identifiers i WHERE i.file_id=s.file_id
+                     AND (i.name='__all__' OR json_extract(i.metadata_json,'$.receiver')='__all__'))
+                 LIMIT 2",
                 |stmt| {
                     stmt.query_map([runtime], |r| r.get::<_, String>(0))?
                         .collect::<Result<Vec<_>, _>>()
@@ -4504,6 +4507,24 @@ impl<'a> Accounting<'a> {
     ) -> Result<usize, QueryError> {
         let receiver = row.receiver.clone().unwrap_or_default();
         let matches = self.import_matches_of(&row.path, &receiver, name)?.to_vec();
+        let mut export_dir = None;
+        if row.language == "python"
+            && row.is_call()
+            && matches.len() > 1
+            && group_ids.len() == 1
+            && let Some(binding) = row.qualifier()
+            && binding == receiver
+            && let Some((id, path, _)) = matches
+                .iter()
+                .find(|(id, _, _)| group_ids.contains(id.as_str()))
+            && let Some((directory, _)) = path.rsplit_once('/')
+            && self
+                .python_runtime_binding(&row.path, binding, name, path)?
+                .as_ref()
+                == Some(id)
+        {
+            export_dir = Some(directory);
+        }
         let mut count = 0;
         for (symbol_id, path, _) in &matches {
             if group_ids.contains(symbol_id.as_str()) {
@@ -4514,10 +4535,23 @@ impl<'a> Accounting<'a> {
             {
                 continue;
             }
+            if let Some(directory) = export_dir
+                && path
+                    .rsplit_once('/')
+                    .is_some_and(|(dir, _)| dir == directory)
+                && (path.ends_with(".py") || path.ends_with(".pyi"))
+            {
+                continue;
+            }
             if row.language == "python"
-                && path.ends_with(".pyi")
+                && let Some(runtime) = path.strip_suffix('i').filter(|p| p.ends_with(".py"))
                 && self
-                    .python_runtime_peer(&row.path, row.qualifier().unwrap_or(name), name, path)?
+                    .python_runtime_binding(
+                        &row.path,
+                        row.qualifier().unwrap_or(name),
+                        name,
+                        runtime,
+                    )?
                     .is_some_and(|id| group_ids.contains(id.as_str()))
             {
                 continue;
