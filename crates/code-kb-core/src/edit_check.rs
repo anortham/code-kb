@@ -116,15 +116,17 @@ pub fn uncommitted_changes(
 }
 
 pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckError> {
-    let git = Git::open(root)?;
-    let base = match git.resolve("HEAD")? {
-        Some(sha) => sha,
-        None => git.empty_tree()?,
-    };
+    let git::SelectionInputs {
+        git,
+        base,
+        files: listed,
+        spans,
+    } = Git::selection_inputs(root)?;
+    let listed_count = listed.len();
     let root = std::fs::canonicalize(root)?;
     let mut diff = SelectionDiff::default();
     let mut files = Vec::new();
-    for file in git.changed_files(&base)? {
+    for file in listed {
         if is_hard_excluded(&file.path) || file.base_path.as_deref().is_some_and(is_hard_excluded) {
             continue;
         }
@@ -141,12 +143,15 @@ pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckErro
         diff.added.insert(file.path.clone(), Vec::new());
         files.push(file);
     }
-    let spans = match git.selection_hunks(&base, &files) {
-        Ok(spans) => spans,
-        Err(_) => {
-            diff.incomplete = true;
-            SelectionHunks::default()
-        }
+    let spans = match spans.filter(|_| files.len() == listed_count) {
+        Some(spans) => spans,
+        None => match git.selection_hunks(&base, &files) {
+            Ok(spans) => spans,
+            Err(_) => {
+                diff.incomplete = true;
+                SelectionHunks::default()
+            }
+        },
     };
     diff.incomplete |= spans.incomplete;
     diff.old = spans.old.into_iter().collect();
@@ -5167,6 +5172,31 @@ mod tests {
         assert_eq!(diff.removals.len(), 1);
         assert!(diff.removals[0].inside_body);
         assert!(!diff.incomplete);
+    }
+
+    #[test]
+    fn selection_diff_reads_staged_and_unstaged_changes_in_the_same_patch() {
+        let repo = GitRepo::new();
+        repo.write("src/a b.rs", "fn before() {}\n");
+        repo.write("src/gone.rs", "fn gone() {}\n");
+        repo.commit();
+        git(&repo.root, &["rm", "src/gone.rs"]);
+        repo.write("src/a b.rs", "fn after() {}\n");
+        repo.write("src/added.rs", "fn added() {}\n");
+        git(&repo.root, &["add", "src/added.rs"]);
+        repo.write("src/untracked.rs", "fn extra() {}\n");
+
+        let inputs = Git::selection_inputs(&repo.root).unwrap();
+        let spans = inputs.spans.unwrap();
+        assert_eq!(
+            inputs.files,
+            inputs.git.changed_files(&inputs.base).unwrap()
+        );
+        assert_eq!(inputs.files.len(), 4);
+        assert_eq!(spans.added["src/a b.rs"], [(1, 1)]);
+        assert_eq!(spans.added["src/added.rs"], [(1, 1)]);
+        assert!(spans.paths_with_hunks.contains("src/gone.rs"));
+        assert!(inputs.files[3].untracked);
     }
 
     #[test]

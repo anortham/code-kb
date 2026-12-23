@@ -45,7 +45,68 @@ pub(super) struct Git {
     root: PathBuf,
 }
 
+pub(super) struct SelectionInputs {
+    pub git: Git,
+    pub base: String,
+    pub files: Vec<ChangedFile>,
+    pub spans: Option<SelectionHunks>,
+}
+
 impl Git {
+    pub(super) fn selection_inputs(root: &Path) -> Result<SelectionInputs, EditCheckError> {
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| Self { root: root.into() }.untracked());
+            let (git, base) = Self::selection_base(root)?;
+            let combined = git.stdout_capped(
+                &[
+                    "diff",
+                    "--raw",
+                    "-p",
+                    "-z",
+                    "-U0",
+                    "-M",
+                    "--relative",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    &base,
+                    "--",
+                ],
+                MAX_DIFF_BYTES,
+            );
+            let untracked = others
+                .join()
+                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
+            // Git separates the NUL-delimited raw records from the patch with an extra NUL.
+            // A cut record must never hide a file. Fall back to the path-limited diff.
+            let (mut files, spans) = match &combined {
+                Ok((bytes, false)) if bytes.is_empty() => {
+                    (Vec::new(), Some(SelectionHunks::default()))
+                }
+                Ok((bytes, false))
+                    if let Some((raw, patch)) =
+                        String::from_utf8_lossy(bytes).split_once("\0\0") =>
+                {
+                    (parse_name_status(raw), Some(parse_selection_hunks(patch)))
+                }
+                _ => (git.tracked(&base)?, None),
+            };
+            merge_untracked(&mut files, &untracked);
+            Ok(SelectionInputs {
+                git,
+                base,
+                files,
+                spans,
+            })
+        })
+    }
+
+    fn untracked(&self) -> Result<Vec<u8>, EditCheckError> {
+        self.stdout(&["ls-files", "--others", "--exclude-standard", "-z"])
+    }
+
     pub(super) fn selection_base(root: &Path) -> Result<(Self, String), EditCheckError> {
         let git = Self { root: root.into() };
         let out = git.output(&[
@@ -187,6 +248,12 @@ impl Git {
     /// The tracked files that differ from `base` in the working tree, with renames paired, then
     /// the untracked files that git does not ignore. Paths are relative to the root.
     pub(super) fn changed_files(&self, base: &str) -> Result<Vec<ChangedFile>, EditCheckError> {
+        let mut files = self.tracked(base)?;
+        merge_untracked(&mut files, &self.untracked()?);
+        Ok(files)
+    }
+
+    fn tracked(&self, base: &str) -> Result<Vec<ChangedFile>, EditCheckError> {
         let status = self.stdout(&[
             "diff",
             "--name-status",
@@ -198,20 +265,7 @@ impl Git {
             base,
             "--",
         ])?;
-        let mut files = parse_name_status(&String::from_utf8_lossy(&status));
-        let untracked = self.stdout(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-        for path in String::from_utf8_lossy(&untracked).split('\0') {
-            if !path.is_empty() && !path.ends_with('/') {
-                files.push(ChangedFile {
-                    path: path.to_string(),
-                    base_path: None,
-                    untracked: true,
-                });
-            }
-        }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
-        Ok(files)
+        Ok(parse_name_status(&String::from_utf8_lossy(&status)))
     }
 
     /// The new-side line ranges of `files`: from `git diff -U0` for a tracked file, the whole file
@@ -355,10 +409,25 @@ impl Git {
     }
 }
 
+fn merge_untracked(files: &mut Vec<ChangedFile>, untracked: &[u8]) {
+    for path in String::from_utf8_lossy(untracked).split('\0') {
+        if !path.is_empty() && !path.ends_with('/') {
+            files.push(ChangedFile {
+                path: path.to_string(),
+                base_path: None,
+                untracked: true,
+            });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+}
+
 fn parse_name_status(text: &str) -> Vec<ChangedFile> {
     let mut tokens = text.split('\0').filter(|token| !token.is_empty());
     let mut files = Vec::new();
     while let Some(status) = tokens.next() {
+        let status = status.rsplit(' ').next().unwrap_or(status);
         let renamed = status.starts_with('R') || status.starts_with('C');
         let Some(first) = tokens.next() else { break };
         let (path, base_path) = if renamed {
