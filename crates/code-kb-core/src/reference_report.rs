@@ -22,6 +22,7 @@ use crate::queries::{
 use crate::text_scan::scan_word;
 
 pub(crate) mod arity;
+mod constructed;
 pub(crate) mod include_reach;
 mod js_bindings;
 mod js_modules;
@@ -3538,6 +3539,13 @@ impl<'a> Accounting<'a> {
                     "a member access reads a field, not the method `{}`",
                     spec.name
                 ),
+                false,
+            )));
+        }
+        if spec.group.len() == 1 && self.constructed_owner(row, target)? {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Proven,
+                "receiver type",
                 false,
             )));
         }

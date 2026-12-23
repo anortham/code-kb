@@ -7806,7 +7806,7 @@ fn go_path_directory_sql(path: &str) -> String {
     format!("rtrim({path}, replace({path}, '/', ''))")
 }
 
-fn go_import_owner_sql(
+pub(crate) fn go_import_owner_sql(
     target: &str,
     qualified_type: &str,
     source_path: &str,

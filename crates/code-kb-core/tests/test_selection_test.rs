@@ -657,3 +657,71 @@ fn stub_does_not_prove_dynamic_exports_or_shadowed_imports() {
     let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
     assert!(page.tests.is_empty(), "{page:#?}");
 }
+
+#[test]
+fn inline_construction_requires_the_imported_owner() {
+    let (_temp, workspace, conn) = changed(
+        &[
+            (
+                "unit.py",
+                "class Unit:\n    def count(self):\n        return 1\n",
+            ),
+            (
+                "other.py",
+                "class Other:\n    def count(self):\n        return 2\n",
+            ),
+            (
+                "test_use.py",
+                "from unit import Unit\nfrom other import Other\ndef test_right():\n    assert Unit().count()\ndef test_wrong():\n    assert Other().count()\ndef test_factory(create):\n    assert create().count()\n",
+            ),
+            ("pytest.ini", "[pytest]\n"),
+        ],
+        &[(
+            "unit.py",
+            "class Unit:\n    def count(self):\n        return 2\n",
+        )],
+    );
+    let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["test_right"],
+        "{page:#?}"
+    );
+}
+
+#[test]
+fn go_inline_literal_requires_the_imported_owner() {
+    let (_temp, workspace, conn) = changed(
+        &[
+            ("go.mod", "module example.org/shop\n\ngo 1.21\n"),
+            (
+                "unit/item.go",
+                "package unit\ntype Unit struct{}\nfunc (Unit) Count() int { return 1 }\n",
+            ),
+            (
+                "other/item.go",
+                "package other\ntype Unit struct{}\nfunc (Unit) Count() int { return 1 }\n",
+            ),
+            (
+                "use_test.go",
+                "package shop\nimport \"testing\"\nimport u \"example.org/shop/unit\"\nimport o \"example.org/shop/other\"\nfunc TestRight(t *testing.T) {\n if (u.Unit{}).Count()!=1 { t.Fail() }\n}\nfunc TestWrong(t *testing.T) {\n if (o.Unit{}).Count()!=1 { t.Fail() }\n}\n",
+            ),
+        ],
+        &[(
+            "unit/item.go",
+            "package unit\ntype Unit struct{}\nfunc (Unit) Count() int { return 2 }\n",
+        )],
+    );
+    let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+    assert_eq!(
+        page.tests
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["TestRight"],
+        "{page:#?}"
+    );
+}

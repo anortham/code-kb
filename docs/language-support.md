@@ -519,3 +519,8 @@ definition can account for its matching stub. A package alias also needs a
 single wildcard re-export and a literal `__all__` that includes the function.
 Dynamic exports and ambiguous bindings stay unproven. Nested declarations,
 nonstandard import roots and stub-only modules have no new proof.
+
+For inline calls, the report checks Python calls on directly imported classes
+and Go composite literals with an indexed owner. A qualified Go literal needs
+a unique import in the same module. Nested expressions, indirect factories
+and equivalent constructs in other languages have no new coverage.
