@@ -1,11 +1,48 @@
 # Test selection on the locked projects
 
-The second research build selected all eight failing tests and all eight relevant passing edits.
-The released extractor selected six of each. Keep the research changes local.
-The [locked inputs](inputs.json) did not change. This follow-up repeats known cases.
-The original independent results follow below.
+## Published Julie 3.16.0 on Windows, 2026-12-23
 
-## Follow-up on Phoebe, 2026-12-23
+The [published build](https://github.com/anortham/julie-extractors/releases/tag/v3.16.0)
+selected the right test for all eight faults and all eight relevant passing edits.
+Julie 3.15.0 found six of each. Python allocation and JavaScript dispatch account for the two gains.
+The [replay](replays/published316.jsonl) had no wrong test identities or commands on unrelated edits.
+The [locked projects](inputs.json) did not change. This repeats known cases.
+
+The eight fault checks took 8.117 seconds including fallback. Full suites alone took 6.549 seconds.
+These small projects show better selection but no overall time saving.
+
+### Live calls
+
+Each configuration ran 120 warm calls over [round one](replays/pairs316-1.jsonl),
+[round two](replays/pairs316-2.jsonl) and [round three](replays/pairs316-3.jsonl).
+All 432 live answers, including the first calls, matched the CLI.
+
+| Code-kb and Julie | Median, ms | 95th percentile, ms | Largest final working set, MiB |
+|---|---:|---:|---:|
+| Original baseline and 3.15.0 | 192 | 403 | 18.66 |
+| Previous candidate and 3.15.0 | 195 | 236 | 18.14 |
+| Current candidate and 3.16.0 | 197 | 241 | 17.89 |
+
+The new pin adds five milliseconds at the 95th percentile in this run.
+The [protocol](protocol.md) and [extractor hashes](julie-releases.json) identify the builds.
+The Windows candidate used code-kb at `0783d0e`.
+Its SHA-256 was `93e20114c256fa1caa866dcf603b4a4a303c0523b1cebc4eff71d3807d2acd7d`.
+
+### Separate controls
+
+- The [Go control](replays/color316.jsonl) selected only `TestPalette` for both relevant edits.
+- All 16 [Vitest selections](replays/vitest316.jsonl) ran only the affected test across four file types and two module formats.
+- The [development projects](replays/development316.jsonl) selected 30 of 34 affected test identities for each relevant edit type.
+  Two Python alias calls had a competing module. Two Node projects lacked a configured runner.
+  No command selected a wrong test or ran on a clean or unrelated edit.
+- All 15 corpus checks passed. No call edge or typed receiver call changed.
+  One Alamofire search returned different HTML headings with the same score.
+- The nine-project reference gate passed. Recall remained below 90% in C#, Java and TypeScript.
+- All 2,521 Windows workspace tests passed. The plugin suite passed 14 and skipped eight.
+
+## Earlier research follow-up on Phoebe, 2026-12-23
+
+The released version in this section was Julie 3.15.0.
 
 | Check | Original baseline | Released Julie | Research Julie |
 |---|---:|---:|---:|
@@ -63,8 +100,7 @@ Both release builds, formatting and Clippy passed. The plugin suite passed 22 te
 Windows passed 14 plugin tests and skipped eight. Seven harness tests passed.
 Julie passed 80 argument and metadata tests, Clippy and the strict language quality check.
 
-The [protocol](protocol.md) includes the replay commands. The release pin stays at 3.15.0.
-The research extractor needs a verified upstream release before distribution.
+The [protocol](protocol.md) includes the replay commands. The pin was 3.15.0 during this comparison.
 
 | Binary | Revision | SHA-256 |
 |---|---|---|

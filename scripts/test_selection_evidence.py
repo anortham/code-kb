@@ -5,6 +5,15 @@ from selection_evidence import check_inventory, probes, project_files, runner_co
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_published_replays_cannot_mix_in_research_results(self):
+        rows = [dict(arm=arm, probe="sample", warm_ms=[1, 2, 3, 4, 5], rss=[])
+                for arm in ("base", "3.15.0", "3.16.0")]
+        result = paired_summary([rows], ["sample"], published=True)
+        self.assertEqual(result["3.16.0"]["calls"], 5)
+        rows[-1]["arm"] = "research"
+        with self.assertRaises(ValueError):
+            paired_summary([rows], ["sample"], published=True)
+
     def test_live_replay_requires_every_arm_once_per_project_and_checks_each_run(self):
         rows = [dict(arm=arm, probe="sample", warm_ms=[1, 2, 3, 4, 5], rss=[])
                 for arm in ("base", "stock", "research")]

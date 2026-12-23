@@ -7,20 +7,28 @@ from pathlib import Path
 import tempfile
 
 from selection_evidence import prepare_project
-from selection_holdout import LOCK, manifest, observe_live, projects, verify_extractor
+from selection_holdout import LOCK, manifest, observe_live, projects, verify_extractor, verify_release
 
 
-def measure_pairs(baseline, candidate, extractor):
+def measure_pairs(baseline, candidate, extractor, previous=None):
     cases = list(projects())
     if json.loads(json.dumps(manifest(cases))) != json.loads(LOCK.read_text()):
         raise ValueError("Evaluation inputs differ from the lock")
-    verify_extractor(extractor)
-    arms = [("base", baseline), ("stock", candidate), ("research", candidate)]
+    if previous:
+        old = previous / "julie-extract.exe"
+        verify_release(old, "3.15.0")
+        verify_release(extractor, "3.16.0")
+        arms = [("base", baseline, old), ("3.15.0", previous / "code-kb.exe", old),
+                ("3.16.0", candidate, extractor)]
+    else:
+        verify_extractor(extractor)
+        arms = [("base", baseline, None), ("stock", candidate, None),
+                ("research", candidate, extractor)]
     for index, probe in enumerate(cases):
         start = index % len(arms)
-        for arm, binary in arms[start:] + arms[:start]:
-            if arm == "research":
-                os.environ["JULIE_EXTRACT_BIN"] = str(extractor.resolve(strict=True))
+        for arm, binary, julie in arms[start:] + arms[:start]:
+            if julie:
+                os.environ["JULIE_EXTRACT_BIN"] = str(julie.resolve(strict=True))
             else:
                 os.environ.pop("JULIE_EXTRACT_BIN", None)
             with tempfile.TemporaryDirectory() as directory:
@@ -38,5 +46,6 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("extractor", type=Path)
+    parser.add_argument("--previous", type=Path, help="Directory with code-kb and Julie 3.15.0")
     args = parser.parse_args()
-    measure_pairs(args.baseline, args.candidate, args.extractor)
+    measure_pairs(args.baseline, args.candidate, args.extractor, args.previous)

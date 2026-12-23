@@ -145,6 +145,12 @@ def observe_live(binary, root, probe, record):
             child.kill()
 
 
+def verify_release(path, version):
+    pins = json.loads(LOCK.with_name("julie-releases.json").read_text())
+    if hashlib.sha256(path.read_bytes()).hexdigest() != pins[version]["windows_x64_sha256"]:
+        raise ValueError(f"Expected the published Windows x64 Julie {version} executable")
+
+
 def verify_extractor(path):
     pins = [json.loads(LOCK.with_name(name).read_text())["windows_debug_sha256"]
             for name in ("julie-research.json", "julie-research-v2.json")]

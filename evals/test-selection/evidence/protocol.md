@@ -133,3 +133,23 @@ Keep all three rounds. Use the following command to check and combine them.
 ```sh
 python -B scripts/selection_audit.py --pairs target/recheck-pairs.jsonl target/recheck-pairs2.jsonl target/recheck-pairs3.jsonl
 ```
+
+## Published Julie 3.16.0 replay
+
+Use the original locked projects and tool versions. Keep the research runs separate.
+Use the Windows x64 binaries in [the release manifest](julie-releases.json).
+The manifest records both archive and executable hashes.
+Build code-kb from `a956c53`, `93c341e` and `0783d0e` for the baseline, previous and current runs.
+Put the previous binary and Julie 3.15.0 in `target/before316`. Restore Julie 3.16.0 in `.tools`.
+The paired check uses 3.15.0 for the baseline and previous runs. It verifies both extractor hashes.
+
+```sh
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe > target/published316.jsonl
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe --color-package > target/color316.jsonl
+python -B scripts/selection_audit.py evals/test-selection/evidence/replays/base-timed.jsonl evals/test-selection/evidence/replays/recheck-stock.jsonl target/published316.jsonl
+python -B scripts/selection_vitest.py target/release/code-kb.exe .tools/julie-extract.exe target/runner --release 3.16.0
+for round in 1 2 3; do
+  python -B scripts/selection_pairs.py target/evidence-base.exe target/release/code-kb.exe .tools/julie-extract.exe --previous target/before316 > "target/pairs316-$round.jsonl"
+done
+python -B scripts/selection_audit.py --published-pairs target/pairs316-1.jsonl target/pairs316-2.jsonl target/pairs316-3.jsonl
+```

@@ -73,8 +73,8 @@ def summarize(records):
     }
 
 
-def paired_summary(replays, cases):
-    arms = ("base", "stock", "research")
+def paired_summary(replays, cases, *, published=False):
+    arms = ("base", "3.15.0", "3.16.0") if published else ("base", "stock", "research")
     expected = {(arm, name) for arm in arms for name in cases}
     timings = {arm: [] for arm in arms}
     memory = {arm: [] for arm in arms}
@@ -114,13 +114,15 @@ def paired_summary(replays, cases):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pairs", action="store_true", help="Combine complete live replays")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--pairs", action="store_true", help="Combine complete live replays")
+    group.add_argument("--published-pairs", action="store_true", help="Compare released extractors")
     parser.add_argument("reports", nargs="+", type=Path)
     args = parser.parse_args()
     cases = json.loads(LOCK.read_text())
-    if args.pairs:
+    if args.pairs or args.published_pairs:
         replays = [map(json.loads, path.read_text().splitlines()) for path in args.reports]
-        print(json.dumps(paired_summary(replays, cases), indent=2))
+        print(json.dumps(paired_summary(replays, cases, published=args.published_pairs), indent=2))
         raise SystemExit(0)
     baseline = None
     for report in args.reports:

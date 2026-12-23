@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from selection_evidence import Probe, prepare_project
-from selection_holdout import verify_extractor
+from selection_holdout import verify_extractor, verify_release
 
 
 def verify_runner(root, runner, args, expected):
@@ -78,8 +78,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("extractor", type=Path)
     parser.add_argument("runner_root", type=Path)
+    parser.add_argument("--release", help="Check a published Windows x64 extractor by version")
     options = parser.parse_args()
-    verify_extractor(options.extractor)
+    if options.release:
+        verify_release(options.extractor, options.release)
+    else:
+        verify_extractor(options.extractor)
     os.environ["JULIE_EXTRACT_BIN"] = str(options.extractor.resolve(strict=True))
     vitest = (options.runner_root / "node_modules/vitest/vitest.mjs").resolve(strict=True)
     for module in (False, True):
