@@ -8,10 +8,11 @@ const path = require('node:path');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..', '..');
-const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+const text = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
+const read = (file) => JSON.parse(text(file));
 
 function releaseGateScript() {
-  const workflow = fs.readFileSync(path.join(root, '.github/workflows/release-binaries.yml'), 'utf8');
+  const workflow = text('.github/workflows/release-binaries.yml');
   const match = workflow.match(/ {8}run: \|\n((?: {10}.*\n)+)/);
   assert.ok(match, 'release workflow must contain the verification script');
   return match[1].replace(/^ {10}/gm, '');
@@ -124,7 +125,7 @@ test('cargo-binstall downloads the published archive format for every release ta
   });
   assert.equal(result.status, 0, result.stderr);
   const metadata = JSON.parse(result.stdout).packages.find((pkg) => pkg.name === 'code-kb-cli').metadata.binstall;
-  const workflow = fs.readFileSync(path.join(root, '.github/workflows/release-binaries.yml'), 'utf8');
+  const workflow = text('.github/workflows/release-binaries.yml');
   const targets = [...workflow.matchAll(/^\s+target: ([a-z0-9_-]+)$/gm)].map((match) => match[1]);
   assert.equal(targets.length, 6);
   for (const target of targets) {
@@ -134,7 +135,7 @@ test('cargo-binstall downloads the published archive format for every release ta
 });
 
 test('only the release publishing job has contents write permission', () => {
-  const workflow = fs.readFileSync(path.join(root, '.github/workflows/release-binaries.yml'), 'utf8');
+  const workflow = text('.github/workflows/release-binaries.yml');
   assert.match(workflow, /^permissions:\n  actions: read\n  contents: read$/m);
   assert.match(workflow, /  release:\n    name: Create GitHub Release\n    needs: \[build\]\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write/m);
 });
@@ -153,7 +154,6 @@ test('the release gate requires green exact-commit CI and matching versions', { 
 
 test('the manifest version reaches the crate, the workflow, the site, and the release notes', () => {
   const version = read('.claude-plugin/plugin.json').version;
-  const text = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
   assert.match(text('Cargo.toml'), new RegExp(`^version = "${version}"$`, 'm'));
   assert.match(text('crates/code-kb-cli/Cargo.toml'), new RegExp(`code-kb-core = \\{ version = "${version}"`));
