@@ -466,12 +466,35 @@ impl EvidenceMap {
         {
             return Ok(());
         }
+        if !self.removed.iter().any(|h| h.path == path) {
+            let mut changed_field = conn.prepare(
+                "SELECT 1 FROM symbols v JOIN symbols c ON c.symbol_id=v.parent_symbol_id
+                 WHERE v.path=?1 AND v.kind='variable' AND c.kind='class'
+                 AND v.start_line BETWEEN ?2 AND ?3",
+            )?;
+            let mut relevant = false;
+            for &(start, end) in self
+                .actual
+                .get(path)
+                .into_iter()
+                .flatten()
+                .take(MAX_RESULT_LIMIT)
+            {
+                if changed_field.exists(params![path, start as i64, end as i64])? {
+                    relevant = true;
+                    break;
+                }
+            }
+            if !relevant {
+                return Ok(());
+            }
+        }
         if budget.take().is_none() {
             self.limits.insert(EXTRA_CUT.into());
             return Ok(());
         }
         let readers = crate::edit_check::with_previous_file(ws, revision, path, |old| {
-            let mut stmt=old.prepare("SELECT c.name,v.name,g.name,v.start_line FROM symbols v
+            let mut stmt = old.prepare("SELECT c.name,v.name,g.name,v.start_line FROM symbols v
                 JOIN symbols c ON c.symbol_id=v.parent_symbol_id AND c.kind='class' AND c.parent_symbol_id IS NULL
                 JOIN symbols g ON g.parent_symbol_id=c.symbol_id AND g.kind='property'
                 JOIN identifiers i ON i.path=v.path AND i.containing_symbol_id=g.symbol_id AND i.name=v.name
@@ -498,7 +521,7 @@ impl EvidenceMap {
             self.limits.insert(EXTRA_CUT.into());
             return Ok(());
         }
-        let mut find=conn.prepare("SELECT g.symbol_id FROM symbols c JOIN symbols g ON g.parent_symbol_id=c.symbol_id
+        let mut find = conn.prepare("SELECT g.symbol_id FROM symbols c JOIN symbols g ON g.parent_symbol_id=c.symbol_id
            JOIN identifiers i ON i.path=c.path AND i.containing_symbol_id=g.symbol_id AND i.name=?3
            WHERE c.path=?1 AND c.kind='class' AND c.name=?2 AND c.parent_symbol_id IS NULL
            AND g.name=?4 AND g.kind='property' AND i.kind='member_access'
@@ -549,7 +572,7 @@ impl EvidenceMap {
         ranges: &[(usize, usize)],
         budget: &mut Budget,
     ) -> Result<(), QueryError> {
-        let mut stmt=conn.prepare(
+        let mut stmt = conn.prepare(
             "SELECT table_var.name,entry.name,entry.signature,entry.start_line,i.containing_symbol_id,
                     json_extract(i.metadata_json,'$.dispatch_parameter.position')
              FROM symbols table_var
@@ -625,7 +648,7 @@ impl EvidenceMap {
                 self.limits
                     .insert("Some dispatch callers were not checked.".into());
             }
-            let mut argument=conn.prepare("SELECT json_extract(metadata_json,?5) FROM identifiers
+            let mut argument = conn.prepare("SELECT json_extract(metadata_json,?5) FROM identifiers
                WHERE path=?1 AND containing_symbol_id=?2 AND start_line=?3 AND name=?4 AND kind='call' LIMIT 2")?;
             let mut matched = HashSet::new();
             for site in &report.sites {
