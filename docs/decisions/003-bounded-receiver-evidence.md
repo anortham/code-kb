@@ -46,3 +46,16 @@ Context prepares the shared type-owner query lazily on its first fact and reuses
 ## Future agents
 
 Preserve reference/impact agreement, nullable evidence, absent targets, overload aggregation, mixed plain/nested chunks, and legacy-schema fallback. Measure SQL preparation separately from execution when changing this boundary. Generic declaration evidence must come from indexed metadata or bounded declaration recognition; missing facts must not turn a type parameter into a same-named project class.
+
+### Prepared statements in test selection
+
+A selection request can run several caller walks and reference reports on one read connection.
+Reuse the compiled SQLite statements for the walk, receiver owners and reference checks on that connection.
+SQLite clears the bindings before reuse. Each execution supplies the current evidence and target.
+The connection closes at the end of the request. The server keeps no connection across calls.
+
+The reference query evaluates the claim condition once per candidate.
+A false claim still supplies evidence for type and member identifiers.
+Other misses return a null claim and leave the result map unchanged.
+Internal impact reports keep test identities and defer runner commands to final test selection.
+Full reference and context reports still build their normal sections.

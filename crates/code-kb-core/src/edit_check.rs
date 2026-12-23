@@ -122,12 +122,13 @@ pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckErro
         files: listed,
         spans,
     } = Git::selection_inputs(root)?;
-    let listed_count = listed.len();
+    let mut skipped_tracked = false;
     let root = std::fs::canonicalize(root)?;
     let mut diff = SelectionDiff::default();
     let mut files = Vec::new();
     for file in listed {
         if is_hard_excluded(&file.path) || file.base_path.as_deref().is_some_and(is_hard_excluded) {
+            skipped_tracked |= !file.untracked;
             continue;
         }
         if !is_plain_relative(&file.path)
@@ -137,13 +138,14 @@ pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckErro
                 .is_some_and(|path| !is_plain_relative(path))
         {
             diff.incomplete = true;
+            skipped_tracked |= !file.untracked;
             continue;
         }
         diff.touched.insert(file.path.clone(), Vec::new());
         diff.added.insert(file.path.clone(), Vec::new());
         files.push(file);
     }
-    let spans = match spans.filter(|_| files.len() == listed_count) {
+    let spans = match spans.filter(|_| !skipped_tracked) {
         Some(spans) => spans,
         None => match git.selection_hunks(&base, &files) {
             Ok(spans) => spans,
@@ -5171,6 +5173,60 @@ mod tests {
 
         assert_eq!(diff.removals.len(), 1);
         assert!(diff.removals[0].inside_body);
+        assert!(!diff.incomplete);
+    }
+
+    #[test]
+    fn selection_diff_discards_a_patch_when_the_branch_has_moved() {
+        let repo = GitRepo::new();
+        repo.write("a.rs", "fn a() {}\n");
+        repo.commit();
+        git(&repo.root, &["checkout", "-qb", "feature/selection"]);
+        let old = git::loose_head_hint(&repo.root).unwrap();
+        repo.write("a.rs", "fn b() {}\n");
+        repo.commit();
+        let latest = Git::selection_base(&repo.root).unwrap().1;
+        assert_ne!(old, latest);
+
+        let inputs = Git::selection_inputs_with_hint(&repo.root, Some(old)).unwrap();
+        assert_eq!(inputs.base, latest);
+        assert!(inputs.files.is_empty());
+        assert!(inputs.spans.unwrap().touched.is_empty());
+    }
+
+    #[test]
+    fn selection_diff_handles_loose_packed_detached_and_linked_heads() {
+        let repo = GitRepo::new();
+        assert_eq!(git::loose_head_hint(&repo.root), None);
+        repo.write("a.rs", "fn a() {}\n");
+        repo.commit();
+        let base = Git::selection_base(&repo.root).unwrap().1;
+        assert_eq!(git::loose_head_hint(&repo.root).as_ref(), Some(&base));
+        git(&repo.root, &["pack-refs", "--all", "--prune"]);
+        assert_eq!(git::loose_head_hint(&repo.root), None);
+        assert_eq!(selection_diff(&repo.root).unwrap().revision, base);
+        git(&repo.root, &["checkout", "--detach"]);
+        assert_eq!(git::loose_head_hint(&repo.root).as_ref(), Some(&base));
+        assert_eq!(selection_diff(&repo.root).unwrap().revision, base);
+        git(&repo.root, &["worktree", "add", "--detach", "linked"]);
+        let linked = repo.root.join("linked");
+        assert_eq!(git::loose_head_hint(&linked), None);
+        repo.write("linked/a.rs", "fn b() {}\n");
+        let diff = selection_diff(&linked).unwrap();
+        assert_eq!(diff.revision, base);
+        assert_eq!(diff.touched["a.rs"], [(1, 1)]);
+    }
+
+    #[test]
+    fn selection_diff_keeps_the_tracked_patch_beside_excluded_untracked_files() {
+        let repo = GitRepo::new();
+        repo.write("a.rs", "fn a() {}\n");
+        repo.commit();
+        repo.write("a.rs", "fn b() {}\n");
+        repo.write("target/generated.rs", "fn generated() {}\n");
+        let diff = selection_diff(&repo.root).unwrap();
+        assert_eq!(diff.touched.len(), 1);
+        assert_eq!(diff.touched["a.rs"], [(1, 1)]);
         assert!(!diff.incomplete);
     }
 

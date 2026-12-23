@@ -9939,7 +9939,7 @@ impl CallerWalk {
                     (&mut full_stmt, full_sql)
                 };
                 if slot.is_none() {
-                    *slot = Some(conn.prepare(sql)?);
+                    *slot = Some(conn.prepare_cached(sql)?);
                 }
                 level_callers(
                     slot.as_mut().expect("prepared typed walk"),
@@ -9949,7 +9949,7 @@ impl CallerWalk {
                 )?
             } else {
                 if legacy_stmt.is_none() {
-                    legacy_stmt = Some(conn.prepare(legacy_sql)?);
+                    legacy_stmt = Some(conn.prepare_cached(legacy_sql)?);
                 }
                 level_callers(
                     legacy_stmt.as_mut().expect("prepared legacy walk"),
@@ -10010,7 +10010,7 @@ impl CallerWalk {
                 } else {
                     (legacy_sql, None)
                 };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare_cached(sql)?;
             let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn);
             let root = index_root(conn);
             let mut includes =
@@ -10292,7 +10292,9 @@ fn receiver_chain_owner_map(
          FROM owners WHERE owner_id IS NOT NULL",
         owner = pending_receiver_chain_owner_sql(),
     );
-    Ok(conn.query_row(&sql, params, |row| row.get(0))?)
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params, |row| row.get(0))?)
 }
 
 /// The receiver-chain owners of the pending calls that can reach a row of `frontier`: the calls
@@ -11734,6 +11736,10 @@ mod tests {
 
     #[test]
     fn graph_queries_read_receiver_chain_owners_from_a_bound_map() {
+        use rusqlite::hooks::{AuthContext, Authorization};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE symbols (
@@ -11764,10 +11770,20 @@ mod tests {
         assert!(inline.contains(&owner));
         assert!(!walk.contains(&owner));
         assert!(walk.contains(&bound));
+        let authorizations = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&authorizations);
+        conn.authorizer(Some(move |_: AuthContext<'_>| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Authorization::Allow
+        }))
+        .unwrap();
         assert_eq!(
             pending_receiver_chain_owners(&conn, &[("send".to_string(), 0, 0)]).unwrap(),
             "{}"
         );
+        assert!(authorizations.swap(0, Ordering::Relaxed) > 0);
+        assert_eq!(pending_receiver_chain_owners(&conn, &[]).unwrap(), "{}");
+        assert_eq!(authorizations.load(Ordering::Relaxed), 0);
     }
 
     #[test]

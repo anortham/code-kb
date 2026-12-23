@@ -2,6 +2,7 @@
 //! user git configuration that changes the output format, and never writes to the repository.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -52,30 +53,93 @@ pub(super) struct SelectionInputs {
     pub spans: Option<SelectionHunks>,
 }
 
+// A loose ref is only a hint. Git must confirm the exact revision before we use its patch.
+pub(super) fn loose_head_hint(root: &Path) -> Option<String> {
+    fn read_ref(path: &Path) -> Option<String> {
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        fs::File::open(path)
+            .ok()?
+            .take(1025)
+            .read_to_string(&mut text)
+            .ok()?;
+        (text.len() <= 1024).then(|| text.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    let mut path = root.join(".git");
+    if !fs::symlink_metadata(&path).ok()?.is_dir() {
+        return None;
+    }
+    let head = read_ref(&path.join("HEAD"))?;
+    let oid = if let Some(reference) = head.strip_prefix("ref: ") {
+        let branch = reference.strip_prefix("refs/heads/")?;
+        for part in ["refs", "heads"].into_iter().chain(branch.split('/')) {
+            if part.is_empty()
+                || part.starts_with('.')
+                || part.ends_with('.')
+                || !part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+            {
+                return None;
+            }
+            path.push(part);
+            if fs::symlink_metadata(&path).ok()?.is_symlink() {
+                return None;
+            }
+        }
+        read_ref(&path)?
+    } else {
+        head
+    };
+    (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
+}
+
 impl Git {
+    fn selection_patch(&self, base: &str) -> Result<(Vec<u8>, bool), EditCheckError> {
+        self.stdout_capped(
+            &[
+                "diff",
+                "--raw",
+                "-p",
+                "-z",
+                "-U0",
+                "-M",
+                "--relative",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+                "--",
+            ],
+            MAX_DIFF_BYTES,
+        )
+    }
+
     pub(super) fn selection_inputs(root: &Path) -> Result<SelectionInputs, EditCheckError> {
+        Self::selection_inputs_with_hint(root, loose_head_hint(root))
+    }
+
+    pub(super) fn selection_inputs_with_hint(
+        root: &Path,
+        hint: Option<String>,
+    ) -> Result<SelectionInputs, EditCheckError> {
         std::thread::scope(|scope| {
             let others = scope.spawn(|| Self { root: root.into() }.untracked());
-            let (git, base) = Self::selection_base(root)?;
-            let combined = git.stdout_capped(
-                &[
-                    "diff",
-                    "--raw",
-                    "-p",
-                    "-z",
-                    "-U0",
-                    "-M",
-                    "--relative",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    &base,
-                    "--",
-                ],
-                MAX_DIFF_BYTES,
-            );
+            let revision = scope.spawn(|| Self::selection_base(root));
+            let early = hint
+                .as_deref()
+                .map(|sha| Self { root: root.into() }.selection_patch(sha));
+            let (git, base) = revision
+                .join()
+                .map_err(|_| EditCheckError::Git("could not resolve HEAD".into()))??;
+            let combined = early
+                .filter(|_| hint.as_ref() == Some(&base))
+                .unwrap_or_else(|| git.selection_patch(&base));
             let untracked = others
                 .join()
                 .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;

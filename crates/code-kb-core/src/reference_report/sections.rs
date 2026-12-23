@@ -201,7 +201,7 @@ pub(super) fn reach_sections<'a>(
         _ => {}
     }
     sections.registrations = registrations(conn, target, sites)?;
-    sections.tests = calling_tests(conn, root, target, sites)?;
+    sections.tests = calling_tests(conn, root, target, sites, true)?;
     Ok(sections)
 }
 
@@ -3619,11 +3619,12 @@ pub(crate) fn selection_tests_at(
 
 /// The tests that own a proven or likely site of `target`, by path and line, each with the
 /// command that runs it. Each caller is loaded once, and each marker folder is read once.
-fn calling_tests(
+pub(super) fn calling_tests(
     conn: &Connection,
     root: &Path,
     target: &Symbol,
     sites: &[LabeledSite],
+    commands: bool,
 ) -> Result<Vec<CallingTest>, QueryError> {
     let mut load = test_symbol_loader(conn)?;
     let mut callers = HashSet::new();
@@ -3644,7 +3645,22 @@ fn calling_tests(
             tests.entry(test.id.clone()).or_insert((test, true)).1 &= name_only;
         }
     }
-    let mut rows = with_commands(conn, root, &mut load, tests.into_values().collect())?;
+    let mut rows = if commands {
+        with_commands(conn, root, &mut load, tests.into_values().collect())?
+    } else {
+        tests
+            .into_values()
+            .map(|(test, name_only)| CallingTest {
+                reason: None,
+                command: None,
+                symbol_id: test.id,
+                name: test.name,
+                path: test.path,
+                line: test.line,
+                name_only,
+            })
+            .collect()
+    };
     rows.sort_by(|a, b| {
         a.path
             .cmp(&b.path)

@@ -1303,11 +1303,11 @@ impl McpServer {
                         .with_baseline_paths(baseline_paths)
                 }
             }
-            "blast_radius" | "impact" => {
+            "blast_radius" | "impact" => 'impact: {
                 let tests_only = match arguments.get("tests_only") {
                     None => false,
                     Some(Value::Bool(value)) => *value,
-                    Some(_) => return CallToolResult::error("tests_only must be a boolean"),
+                    Some(_) => break 'impact CallToolResult::error("tests_only must be a boolean"),
                 };
                 if tests_only {
                     if [
@@ -1323,7 +1323,7 @@ impl McpServer {
                     .iter()
                     .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()))
                     {
-                        return CallToolResult::error(
+                        break 'impact CallToolResult::error(
                             "tests_only cannot be combined with a symbol, symbol_id, or file selector",
                         );
                     }
@@ -1331,12 +1331,12 @@ impl McpServer {
                         None => {}
                         Some(Value::Bool(false)) => {}
                         Some(Value::Bool(true)) => {
-                            return CallToolResult::error(
+                            break 'impact CallToolResult::error(
                                 "tests_only cannot be combined with include_low_signal=true",
                             );
                         }
                         Some(_) => {
-                            return CallToolResult::error(
+                            break 'impact CallToolResult::error(
                                 "include_low_signal must be a boolean when tests_only is true",
                             );
                         }
@@ -1350,23 +1350,23 @@ impl McpServer {
                             match value.as_u64().and_then(|depth| usize::try_from(depth).ok()) {
                                 Some(depth) => depth,
                                 None => {
-                                    return CallToolResult::error(
+                                    break 'impact CallToolResult::error(
                                         "depth must be a nonnegative integer representable on this platform",
                                     );
                                 }
                             }
                         }
                         Some(_) => {
-                            return CallToolResult::error(
+                            break 'impact CallToolResult::error(
                                 "depth must be a nonnegative integer representable on this platform",
                             );
                         }
                     };
                     let (limit, offset, _) = match result_page(arguments, 3) {
                         Ok(page) => page,
-                        Err(error) => return error,
+                        Err(error) => break 'impact error,
                     };
-                    return match code_kb_core::test_selection::select_with_previous(
+                    break 'impact match code_kb_core::test_selection::select_with_previous(
                         &self.workspace,
                         &conn,
                         depth,
@@ -1400,7 +1400,7 @@ impl McpServer {
                 let selector = if has_selector {
                     match Self::selector(arguments) {
                         Ok(selector) => Some(selector),
-                        Err(error) => return CallToolResult::error(error),
+                        Err(error) => break 'impact CallToolResult::error(error),
                     }
                 } else {
                     None
@@ -1417,7 +1417,7 @@ impl McpServer {
                     .unwrap_or(2) as usize;
                 let (limit, offset, page_end) = match result_page(arguments, 20) {
                     Ok(page) => page,
-                    Err(error) => return error,
+                    Err(error) => break 'impact error,
                 };
                 let include_low_signal = arguments
                     .get("include_low_signal")

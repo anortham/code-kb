@@ -8,7 +8,7 @@ struct McpSession {
     child: Child,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
-    _telemetry: tempfile::TempDir,
+    telemetry: tempfile::TempDir,
 }
 
 impl McpSession {
@@ -16,6 +16,7 @@ impl McpSession {
         let telemetry = code_kb_core::safe_tempdir();
         let mut child = Command::new(env!("CARGO_BIN_EXE_code-kb"))
             .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
+            .env_remove("CODE_KB_NO_TELEMETRY")
             .env("CODE_KB_TELEMETRY_DIR", telemetry.path())
             .arg("serve")
             .arg("--root")
@@ -30,7 +31,7 @@ impl McpSession {
             child,
             stdin,
             reader,
-            _telemetry: telemetry,
+            telemetry,
         };
         let initialized = session.request(
             "initialize",
@@ -182,6 +183,33 @@ fn cli_text(root: &Path, args: &[&str]) -> String {
 
 fn result_text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn diff_test_selection_records_query_and_reconcile_times() {
+    let repo = clean_repo();
+    let mut mcp = McpSession::start(repo.path());
+    for tool in ["blast_radius", "impact"] {
+        let result = mcp.call(repo.path(), tool, json!({"tests_only": true}));
+        assert_ne!(result["isError"], true, "{result}");
+    }
+    let invalid = mcp.call(
+        repo.path(),
+        "blast_radius",
+        json!({"tests_only": true, "depth": -1}),
+    );
+    assert_eq!(invalid["isError"], true, "{invalid}");
+
+    let db = code_kb_core::Connection::open(mcp.telemetry.path().join("telemetry.db")).unwrap();
+    let (calls, reconciles, queries): (i64, i64, i64) = db
+        .query_row(
+            "SELECT count(*), count(reconcile_ms), count(query_ms) FROM tool_telemetry
+         WHERE tool IN ('blast_radius', 'impact')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((calls, reconciles, queries), (3, 3, 3));
 }
 
 #[test]

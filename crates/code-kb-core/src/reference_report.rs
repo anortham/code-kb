@@ -127,6 +127,7 @@ pub fn reference_report_for_edit(
             arity_exclusion: false,
             absent_target: crate::queries::get_symbol_by_id(conn, &target.symbol_id)?.is_none(),
             access_split: true,
+            sites_and_tests_only: false,
         },
         absent_condition,
     )
@@ -165,6 +166,7 @@ pub(crate) fn reference_report_for_removed_member(
             arity_exclusion: false,
             absent_target: true,
             access_split: true,
+            sites_and_tests_only: false,
         },
         None,
     )
@@ -192,6 +194,7 @@ const IMPACT_REPORT_MODE: ReportMode = ReportMode {
     arity_exclusion: true,
     absent_target: false,
     access_split: false,
+    sites_and_tests_only: false,
 };
 
 impl<'a> ImpactReporter<'a> {
@@ -210,7 +213,10 @@ impl<'a> ImpactReporter<'a> {
             &mut self.accounting,
             target,
             time_limit.min(ACCOUNTING_TIME_LIMIT),
-            IMPACT_REPORT_MODE,
+            ReportMode {
+                sites_and_tests_only: true,
+                ..IMPACT_REPORT_MODE
+            },
             None,
         )
     }
@@ -253,6 +259,7 @@ struct ReportMode {
     /// Order the sites of a field, property, variable, or constant by access and count them;
     /// without it the sites keep their access facts and their order.
     access_split: bool,
+    sites_and_tests_only: bool,
 }
 
 fn report_within(
@@ -266,6 +273,7 @@ fn report_within(
         arity_exclusion: true,
         absent_target: false,
         access_split: true,
+        sites_and_tests_only: false,
     };
     report_with(conn, root, target, time_limit, mode, None)
 }
@@ -389,7 +397,14 @@ fn report_with_accounting(
         }
     }
 
-    let reach = sections::reach_sections(accounting, target, &sites)?;
+    let reach = if mode.sites_and_tests_only {
+        sections::ReachSections {
+            tests: sections::calling_tests(conn, root, target, &sites, false)?,
+            ..Default::default()
+        }
+    } else {
+        sections::reach_sections(accounting, target, &sites)?
+    };
     cannot_see.splice(0..0, cannot_see_for_language(&target.language));
     cannot_see.extend(reach.notes);
     let access_counts = match mode.access_split {
@@ -404,6 +419,7 @@ fn report_with_accounting(
         text_scan: text.summary,
         cannot_see,
         imports: match mode.absent_target {
+            _ if mode.sites_and_tests_only => Vec::new(),
             true => import_sites_of_absent(
                 conn,
                 &target.name,
@@ -1893,9 +1909,9 @@ struct Accounting<'a> {
     /// The judge stops here, so the cheaper checks of the judged rows still fit in the limit.
     judge_deadline: Instant,
     deadline: Instant,
-    judge_plain_stmt: RefCell<Option<Statement<'a>>>,
-    judge_chain_stmt: RefCell<Option<Statement<'a>>>,
-    receiver_chain_owner_stmt: RefCell<Option<Statement<'a>>>,
+    judge_plain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    judge_chain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    receiver_chain_owner_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
     receiver_chain_owner_evidence_cache:
         RefCell<Option<(Vec<String>, Rc<ReceiverChainOwnerEvidence>)>>,
     receiver_chain_pending_base_stmt: RefCell<Option<Statement<'a>>>,
@@ -1903,8 +1919,8 @@ struct Accounting<'a> {
     /// The target when the index no longer holds it, and the judge that reads its columns from
     /// the symbol instead of joining its row.
     absent: Option<Symbol>,
-    absent_judge_plain_stmt: RefCell<Option<Statement<'a>>>,
-    absent_judge_chain_stmt: RefCell<Option<Statement<'a>>>,
+    absent_judge_plain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    absent_judge_chain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
     absent_receiver_chain_target_stmt: RefCell<Option<Statement<'a>>>,
     /// The C# `#if` condition of the branch that julie kept the target from.
     target_condition: Option<String>,
@@ -2011,7 +2027,7 @@ impl<'a> Accounting<'a> {
         let mut owner_slot = self.receiver_chain_owner_stmt.borrow_mut();
         if owner_slot.is_none() {
             let sql = crate::queries::typed_receiver_chain_owner_rows_sql();
-            *owner_slot = Some(self.conn.prepare(&sql)?);
+            *owner_slot = Some(self.conn.prepare_cached(&sql)?);
         }
         let owner_rows = owner_slot
             .as_mut()
@@ -3268,7 +3284,7 @@ impl<'a> Accounting<'a> {
         };
         if slot.is_none() {
             let sql = judge_sql(self.conn, absent.is_some(), receiver_chain);
-            *slot = Some(self.conn.prepare(&sql)?);
+            *slot = Some(self.conn.prepare_cached(&sql)?);
         }
         let stmt = slot.as_mut().expect("judge statement was just prepared");
         let mut rows = match (absent, typed_receiver_chain) {
@@ -3308,12 +3324,16 @@ impl<'a> Accounting<'a> {
         };
         let mut judged = HashMap::new();
         while let Some(row) = rows.next()? {
+            // Only unclaimed type and member rows carry negative evidence. Other misses are NULL.
+            let Some(claimed) = row.get::<_, Option<bool>>(2)? else {
+                continue;
+            };
             let source: String = row.get(0)?;
             let id: String = row.get(1)?;
             judged.insert(
                 format!("{source}:{id}"),
                 Judged {
-                    claimed: row.get::<_, i64>(2)? != 0,
+                    claimed,
                     basis: row.get(3)?,
                 },
             );
@@ -6167,8 +6187,9 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
     );
     format!(
         "{cte_prefix}SELECT p.src, p.row_id,
-                CASE WHEN p.src = 'I' AND p.kind IN ('type_usage', 'member_access')
-                     THEN COALESCE(({predicate}), 0) ELSE 1 END AS claimed,
+                CASE WHEN {predicate} THEN 1
+                     WHEN p.src = 'I' AND p.kind IN ('type_usage', 'member_access')
+                     THEN 0 END AS claimed,
                 {evidence} AS basis
          FROM (
              SELECT 'P' AS src, CAST(pr.rowid AS TEXT) AS row_id,
@@ -6195,9 +6216,7 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
          LEFT JOIN symbols s_from ON s_from.symbol_id = p.from_symbol_id
          {target_join}
          LEFT JOIN symbols {parent} ON {parent}.symbol_id = {target}.parent_symbol_id
-         {receiver_chain_status_join}
-         WHERE {predicate}
-            OR (p.src = 'I' AND p.kind IN ('type_usage', 'member_access'))"
+         {receiver_chain_status_join}"
     )
 }
 
@@ -6770,7 +6789,7 @@ mod tests {
 
         assert!(!plain.contains("receiver_chain_status"));
         assert!(
-            plain.len() < 200_000,
+            plain.len() < 150_000,
             "plain judge SQL grew to {} bytes",
             plain.len()
         );
@@ -6966,7 +6985,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("src/lib.rs"),
-            "pub struct Alpha;\nimpl Alpha {\n    pub fn ping(&self) {}\n    pub fn run(&self) {}\n}\n\npub struct Beta;\nimpl Beta {\n    pub fn run(&self) {}\n}\n",
+            "pub struct Alpha;\nimpl Alpha {\n    pub fn ping(&self) {}\n    pub fn run(&self) {}\n}\n\npub struct Beta;\nimpl Beta {\n    pub fn run(&self) {}\n}\n#[test]\nfn verify_ping() { Alpha.ping(); }\n",
         )
         .unwrap();
         std::fs::write(
@@ -7004,6 +7023,17 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(shape(&reused), shape(&fresh), "target={}", target.name);
+            let identities = |r: &ReferenceReport| {
+                r.tests
+                    .iter()
+                    .map(|test| (test.symbol_id.clone(), test.name_only))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(identities(&reused), identities(&fresh));
+            if target.name == "ping" {
+                assert!(reused.tests.iter().any(|t| t.name == "verify_ping"));
+            }
+            assert!(reused.tests.iter().all(|t| t.command.is_none()));
             assert!(
                 reused.sites.iter().any(|s| s.label == SiteLabel::Proven),
                 "expected proven site for {}",
