@@ -510,3 +510,12 @@ A Go composite-literal result call such as `(&Handler{}).Handle()` can also lack
 The final Linux gate at `5f998c4` passes all 42 language IDs and 1,889 workspace tests. Receiver/impact regression fixtures include plain→typed→plain transitions across graph depths. Shape probes preserve legacy qualified/import matching; malformed or uncertain facts retain full proof. Related-type owner queries reuse one local statement within the bounded context operation. The pilot report records query costs separately from the original agent outcomes and records Windows verification.
 
 The Windows NTFS gate at `f355247` also passes all 42 language IDs and 1,865 Rust tests. Platform counts and declared plugin skips are retained in the verification record. These fixture results establish tested cases, not complete grammar or agent-task performance for every language.
+
+### Test selection evidence on Julie 3.15
+
+The 42-language inventory includes Python as the only consumer of sibling
+`.pyi` declarations. For a top-level function, a directly imported runtime
+definition can account for its matching stub. A package alias also needs a
+single wildcard re-export and a literal `__all__` that includes the function.
+Dynamic exports and ambiguous bindings stay unproven. Nested declarations,
+nonstandard import roots and stub-only modules have no new proof.

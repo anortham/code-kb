@@ -604,3 +604,56 @@ fn missing_registration_facts_leave_direct_tests_and_disclose_the_gap() {
         "{page:#?}"
     );
 }
+
+#[test]
+fn sibling_stub_keeps_runtime_calls() {
+    let (_temp, workspace, conn) = changed(
+        &[
+            ("pkg/__init__.py", "from .unit import *\n"),
+            (
+                "pkg/unit.py",
+                "__all__ = ['convert']\ndef convert(value):\n    return value\n",
+            ),
+            (
+                "pkg/unit.pyi",
+                "from typing import overload\n@overload\ndef convert(value: int) -> int: ...\n@overload\ndef convert(value: str) -> str: ...\n",
+            ),
+            (
+                "test_use.py",
+                "from pkg.unit import convert\nimport pkg as p\ndef test_direct():\n    assert convert(1)\ndef test_alias():\n    assert p.convert(2)\n",
+            ),
+            ("pytest.ini", "[pytest]\n"),
+        ],
+        &[(
+            "pkg/unit.py",
+            "__all__ = ['convert']\ndef convert(value):\n    return value + 1\n",
+        )],
+    );
+    let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+    assert_eq!(page.tests.len(), 2, "{page:#?}");
+}
+
+#[test]
+fn stub_does_not_prove_dynamic_exports_or_shadowed_imports() {
+    let (_temp, workspace, conn) = changed(
+        &[
+            ("pkg/__init__.py", "from .unit import *\n"),
+            (
+                "pkg/unit.py",
+                "__all__ = names()\ndef convert(value):\n    return value\n",
+            ),
+            ("pkg/unit.pyi", "def convert(value: int) -> int: ...\n"),
+            (
+                "test_use.py",
+                "import pkg as p\nfrom pkg.unit import convert\ndef test_alias():\n    assert p.convert(2)\ndef test_shadow(convert):\n    assert convert(2)\n",
+            ),
+            ("pytest.ini", "[pytest]\n"),
+        ],
+        &[(
+            "pkg/unit.py",
+            "__all__ = names()\ndef convert(value):\n    return value + 1\n",
+        )],
+    );
+    let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+    assert!(page.tests.is_empty(), "{page:#?}");
+}

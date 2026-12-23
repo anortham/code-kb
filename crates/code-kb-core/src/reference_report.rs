@@ -4299,6 +4299,96 @@ impl<'a> Accounting<'a> {
         Ok(&self.import_matches[&key])
     }
 
+    fn python_runtime_peer(
+        &self,
+        importer: &str,
+        binding: &str,
+        name: &str,
+        stub: &str,
+    ) -> Result<Option<String>, QueryError> {
+        let Some(runtime) = stub.strip_suffix('i').filter(|p| p.ends_with(".py")) else {
+            return Ok(None);
+        };
+        let Some(module) = runtime.strip_suffix(".py") else {
+            return Ok(None);
+        };
+        let module = module.replace('/', ".");
+        let (package, leaf) = module.rsplit_once('.').unwrap_or(("", &module));
+        let source = self.with_statement(
+            "SELECT CASE WHEN kind='import' AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.source') END FROM symbols
+             WHERE path=?1 AND name=?2 LIMIT 2",
+            |stmt| {
+                stmt.query_map(params![importer, binding], |r| {
+                    r.get::<_, Option<String>>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            },
+        )?;
+        let [Some(source)] = source.as_slice() else {
+            return Ok(None);
+        };
+        if source == package && binding != name {
+            let init = format!("{}/__init__.py", package.replace('.', "/"));
+            let exports = self.with_statement(
+                "SELECT signature FROM symbols WHERE path=?1 AND parent_symbol_id IS NULL LIMIT 2",
+                |stmt| {
+                    stmt.query_map([init], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                },
+            )?;
+            if exports != [format!("from .{leaf} import *")] {
+                return Ok(None);
+            }
+            let literal = self.with_statement(
+                "SELECT signature FROM symbols WHERE path=?1 AND name='__all__' LIMIT 2",
+                |stmt| {
+                    stmt.query_map([runtime], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                },
+            )?;
+            let [list] = literal.as_slice() else {
+                return Ok(None);
+            };
+            let Some(items) = list
+                .split_once('=')
+                .and_then(|(_, v)| v.trim().strip_prefix('[')?.strip_suffix(']'))
+            else {
+                return Ok(None);
+            };
+            let mut found = false;
+            for item in items.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                let Some(item) = item
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| item.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                else {
+                    return Ok(None);
+                };
+                if !is_plain_identifier(item) {
+                    return Ok(None);
+                }
+                found |= item == name;
+            }
+            if !found {
+                return Ok(None);
+            }
+        } else if source != &module {
+            return Ok(None);
+        }
+        let ids = self.with_statement(
+            "SELECT CASE WHEN kind='function' THEN symbol_id ELSE '' END FROM symbols WHERE path=?1 AND name=?2 AND parent_symbol_id IS NULL
+             AND language='python' LIMIT 2",
+            |stmt| {
+                stmt.query_map(params![runtime, name], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            },
+        )?;
+        Ok(match ids.as_slice() {
+            [id] => Some(id.clone()),
+            _ => None,
+        })
+    }
+
     /// How many top-level definitions outside the target group the import behind the row also
     /// reaches: a package import (`import * as z from "zod"`) can match every file of the package.
     fn other_import_matches(
@@ -4316,6 +4406,14 @@ impl<'a> Accounting<'a> {
             }
             if row.language == "python"
                 && !self.python_import_reaches(row, name, &path.replace('\\', "/"))?
+            {
+                continue;
+            }
+            if row.language == "python"
+                && path.ends_with(".pyi")
+                && self
+                    .python_runtime_peer(&row.path, row.qualifier().unwrap_or(name), name, path)?
+                    .is_some_and(|id| group_ids.contains(id.as_str()))
             {
                 continue;
             }
