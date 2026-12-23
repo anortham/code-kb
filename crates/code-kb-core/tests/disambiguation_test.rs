@@ -380,6 +380,29 @@ fn test_file_skeleton_exact_path_isolation() {
 }
 
 #[test]
+fn braced_csharp_namespaces_keep_their_blocks_on_one_or_multiple_lines() {
+    let dir = safe_tempdir();
+    fs::write(
+        dir.path().join("Types.cs"),
+        "namespace First { public class A {} }\nnamespace Second {\n    public class B {}\n}\n",
+    )
+    .unwrap();
+    let workspace = Workspace::new(dir.path().to_path_buf());
+    let db_path = dir.path().join(".code-kb/artifact.db");
+    scan_workspace(&workspace, &db_path, false).unwrap();
+    let conn = open_read_only(&db_path).unwrap();
+    let skeleton = code_kb_core::file_skeleton_op(&workspace, &db_path, &conn, "Types.cs").unwrap();
+    for name in ["First", "Second"] {
+        assert!(
+            skeleton.contains(&format!("namespace {name} {{")),
+            "{skeleton}"
+        );
+    }
+    assert!(skeleton.contains("class A"), "{skeleton}");
+    assert!(skeleton.contains("class B"), "{skeleton}");
+}
+
+#[test]
 fn file_scoped_csharp_namespace_keeps_its_class_and_members() {
     find_julie_extract_binary().expect("julie-extract binary must be present for tests");
     let dir = safe_tempdir();

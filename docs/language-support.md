@@ -160,6 +160,8 @@ An early stop sets `module_tests_incomplete` and warns in the text answer.
 keeps schema 9 and extraction contract 4. It updates the C#, Razor and QML
 grammars and speeds up fresh and incremental scans. The first query with
 the new extractor refreshes an older index through the version guard.
+C# file-scoped namespaces now span the rest of the file. Skeletons use the
+namespace body span to distinguish braced blocks from semicolon declarations.
 
 ## Julie 3.14 schema v9
 
