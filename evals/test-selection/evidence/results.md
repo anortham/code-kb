@@ -1,5 +1,39 @@
 # Test selection on the locked projects
 
+## Windows latency targets, 2026-12-23
+
+Both builds used Julie 3.16.0 on the same machine. The targets were 100 ms for the median
+and 140 ms for the 95th percentile of warm test selection calls.
+Each build ran 120 warm calls across [round one](replays/goal-pair-1.jsonl),
+[round two](replays/goal-pair-2.jsonl) and [round three](replays/goal-pair-3.jsonl).
+All 288 live answers, including first calls, matched the CLI.
+
+| Build | Median, ms | 95th percentile, ms | Largest final working set, MiB |
+|---|---:|---:|---:|
+| Before, `764e802` | 111 | 169 | 18.50 |
+| After, `e3b3f7e` | 76 | 124 | 18.22 |
+
+The median fell 32% and the 95th percentile fell 27%. All eight project medians improved.
+The slowest case was the Python field, down from 169 to 122 ms.
+The caller walk now uses the same prepared receiver query as the reference report.
+Direct calls and constructor calls also share one pending-call check.
+
+On Windows x64, the standard Git installation can run the underlying executable directly.
+The shortcut checks the executable search order, installation layout and home directory.
+Other layouts use the normal Git launcher. These timings apply to the tested Windows setup.
+
+The [locked replay](replays/holdout-goal.jsonl) selected the correct test for all eight faults and all eight passing edits.
+No unrelated edit produced a command. Fault selection with fallback took 7.070 seconds.
+The full suites alone took 6.785 seconds. These small projects show a query speedup without an overall test time saving.
+The nine-project reference evaluation matched the previous scores in every language and split.
+
+The [development replay](replays/development-goal.jsonl) kept all 34 affected tests for both relevant edit types.
+The [Go control](replays/color-goal.jsonl) and [Vitest checks](replays/vitest-goal.jsonl) matched the previous results.
+All 2,530 workspace tests passed. The Windows plugin suite passed 14 and skipped eight.
+
+Use the [same-release protocol](protocol.md) with these revisions.
+The new Windows binary SHA-256 was `08176e0e984471cc9627de7ca178e776b4f0b310076364c04e1d567b62446716`.
+
 ## Verified Git overlap and SQLite statement reuse, 2026-12-23
 
 Both Windows builds used Julie 3.16.0. Each ran 120 warm calls across
