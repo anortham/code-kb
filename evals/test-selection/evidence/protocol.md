@@ -153,3 +153,20 @@ for round in 1 2 3; do
 done
 python -B scripts/selection_audit.py --published-pairs target/pairs316-1.jsonl target/pairs316-2.jsonl target/pairs316-3.jsonl
 ```
+
+## Compare selection builds with one extractor
+
+Build the Windows binaries from `6f627f2` and `1d19a49`. Save the first as `target/pre-gap.exe`.
+Use the same published Julie 3.16.0 binary for both. Run the timings without other benchmarks.
+The development check requires every affected test exactly once for both relevant edits.
+It rejects unrelated commands. Keep all three timing rounds.
+
+```sh
+python -B scripts/selection_evidence.py --require-exact target/release/code-kb.exe > target/development-after.jsonl
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe > target/holdout-gaps.jsonl
+python -B scripts/selection_audit.py target/holdout-gaps.jsonl
+for round in 1 2 3; do
+  python -B scripts/selection_pairs.py target/pre-gap.exe target/release/code-kb.exe .tools/julie-extract.exe --same-release 3.16.0 > "target/gaps-latency-$round.jsonl"
+done
+python -B scripts/selection_audit.py --same-release target/gaps-latency-1.jsonl target/gaps-latency-2.jsonl target/gaps-latency-3.jsonl
+```

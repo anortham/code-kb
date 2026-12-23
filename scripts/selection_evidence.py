@@ -254,13 +254,26 @@ def measure(binary, root, probe, observe=None):
             (root / name).write_text(probe.files[name], encoding="utf-8")
 
 
+def check_selection(binary, root, probe, record):
+    relevant = record["edit"] in ("fault", "valid")
+    expected = sorted(probe.affected) if relevant else []
+    actual = sorted(case["id"] for cases in record["membership"].values() for case in cases)
+    report = record["report"]
+    if (actual != expected or len(report["tests"]) != len(record["membership"])
+            or (not relevant and report["broader_commands"])):
+        raise ValueError(f"{probe.name} {record['edit']}: expected {expected}, got {actual}")
+
+
 if __name__ == "__main__":
     os.environ.update(CODE_KB_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1",
                       PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="-p no:cacheprovider",
                       GOWORK="off", GOFLAGS="-count=1")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument("--require-exact", action="store_true",
+                        help="Require each affected test exactly once and no unrelated commands")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     for probe in probes():
         with tempfile.TemporaryDirectory() as directory:
-            measure(binary, Path(directory), probe)
+            measure(binary, Path(directory), probe, check_selection if args.require_exact else None)

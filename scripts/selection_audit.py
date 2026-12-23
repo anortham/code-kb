@@ -73,8 +73,10 @@ def summarize(records):
     }
 
 
-def paired_summary(replays, cases, *, published=False):
+def paired_summary(replays, cases, *, published=False, same_release=False):
     arms = ("base", "3.15.0", "3.16.0") if published else ("base", "stock", "research")
+    if same_release:
+        arms = ("before", "after")
     expected = {(arm, name) for arm in arms for name in cases}
     timings = {arm: [] for arm in arms}
     memory = {arm: [] for arm in arms}
@@ -117,12 +119,15 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--pairs", action="store_true", help="Combine complete live replays")
     group.add_argument("--published-pairs", action="store_true", help="Compare released extractors")
+    group.add_argument("--same-release", action="store_true", help="Audit two builds with one Julie release")
     parser.add_argument("reports", nargs="+", type=Path)
     args = parser.parse_args()
     cases = json.loads(LOCK.read_text())
-    if args.pairs or args.published_pairs:
+    if args.pairs or args.published_pairs or args.same_release:
         replays = [map(json.loads, path.read_text().splitlines()) for path in args.reports]
-        print(json.dumps(paired_summary(replays, cases, published=args.published_pairs), indent=2))
+        result = paired_summary(replays, cases, published=args.published_pairs,
+                                same_release=args.same_release)
+        print(json.dumps(result, indent=2))
         raise SystemExit(0)
     baseline = None
     for report in args.reports:

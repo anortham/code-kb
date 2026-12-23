@@ -1,10 +1,27 @@
 import unittest
 
 from selection_audit import paired_summary
-from selection_evidence import check_inventory, probes, project_files, runner_command
+from selection_evidence import check_inventory, check_selection, probes, project_files, runner_command
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_exact_selection_rejects_missing_duplicate_and_unrelated_tests(self):
+        probe = next(probes())
+        expected = sorted(probe.affected)
+        for edit, ids in [("fault", expected[:-1]), ("valid", expected * 2), ("unrelated", expected)]:
+            record = dict(edit=edit, membership={"cmd": [{"id": i} for i in ids]},
+                          report={"tests": [{}], "broader_commands": []})
+            with self.assertRaises(ValueError):
+                check_selection(None, None, probe, record)
+
+    def test_same_release_requires_both_builds(self):
+        rows = [dict(arm=arm, probe="sample", warm_ms=[1, 2, 3, 4, 5], rss=[])
+                for arm in ("before", "after")]
+        result = paired_summary([rows], ["sample"], same_release=True)
+        self.assertEqual(result["after"]["calls"], 5)
+        with self.assertRaises(ValueError):
+            paired_summary([rows[:1]], ["sample"], same_release=True)
+
     def test_published_replays_cannot_mix_in_research_results(self):
         rows = [dict(arm=arm, probe="sample", warm_ms=[1, 2, 3, 4, 5], rss=[])
                 for arm in ("base", "3.15.0", "3.16.0")]

@@ -1,5 +1,40 @@
 # Test selection on the locked projects
 
+## Selection and query time after the four fixes, 2026-12-23
+
+The [development replay](replays/development-after.jsonl) selected all 34 affected tests for faults
+and all 34 for equivalent edits. The [previous build](replays/development316.jsonl) selected 30 of each.
+A single wildcard export and a literal Python `__all__` distinguish the package function from a sibling.
+An explicit `node:test` import supports a focused command when the package has no competing runner.
+No clean or unrelated edit produced a command across the 30 projects.
+
+The [locked replay](replays/holdout-gaps.jsonl) kept all eight fault hits and all eight passing hits.
+It selected no wrong test. The projects and expected identities stayed fixed.
+Selection with fallback took 8.945 seconds for the faults. Full suites alone took 6.832 seconds.
+The [Go package](replays/color-gaps.jsonl) and [Vitest controls](replays/vitest-gaps.jsonl) also passed.
+
+### Paired Windows queries
+
+Both builds used the published Julie 3.16.0 executable. Each measured 120 warm calls.
+The [first](replays/gaps-latency-1.jsonl), [second](replays/gaps-latency-2.jsonl)
+and [third](replays/gaps-latency-3.jsonl) rounds alternated build order across projects.
+All 288 live answers including the first calls matched the CLI.
+
+| Code-kb | Median, ms | 95th percentile, ms | Largest final working set, MiB |
+|---|---:|---:|---:|
+| Before, `6f627f2` | 244 | 375 | 17.75 |
+| After, `1d19a49` | 146 | 205 | 18.10 |
+
+The 95th percentile fell 45% in this comparison. The earlier run measured 241 ms for the old binary.
+Use the paired measurements because machine load varies.
+The selector overlaps untracked file discovery with revision lookup.
+One Git diff supplies both tracked paths and changed lines. A truncated listing triggers a separate path check.
+The new Windows binary has SHA-256 `146d304c2cd74be77ddddbec741905e8539fd9a7c7cce918263ff21fb090bd44`.
+
+All 2,524 Windows workspace tests passed. Both nine-project reference checks passed.
+With other tests running, Java had 752 proven sites and C# had 56 more unresolved sites.
+The isolated run matched all prior language and split scores, including 766 proven Java sites.
+
 ## Published Julie 3.16.0 on Windows, 2026-12-23
 
 The [published build](https://github.com/anortham/julie-extractors/releases/tag/v3.16.0)

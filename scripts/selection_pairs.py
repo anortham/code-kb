@@ -10,11 +10,14 @@ from selection_evidence import prepare_project
 from selection_holdout import LOCK, manifest, observe_live, projects, verify_extractor, verify_release
 
 
-def measure_pairs(baseline, candidate, extractor, previous=None):
+def measure_pairs(baseline, candidate, extractor, previous=None, same_release=None):
     cases = list(projects())
     if json.loads(json.dumps(manifest(cases))) != json.loads(LOCK.read_text()):
         raise ValueError("Evaluation inputs differ from the lock")
-    if previous:
+    if same_release:
+        verify_release(extractor, same_release)
+        arms = [("before", baseline, extractor), ("after", candidate, extractor)]
+    elif previous:
         old = previous / "julie-extract.exe"
         verify_release(old, "3.15.0")
         verify_release(extractor, "3.16.0")
@@ -46,6 +49,8 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("extractor", type=Path)
-    parser.add_argument("--previous", type=Path, help="Directory with code-kb and Julie 3.15.0")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--same-release", help="Use one verified Julie release for both binaries")
+    group.add_argument("--previous", type=Path, help="Directory with code-kb and Julie 3.15.0")
     args = parser.parse_args()
-    measure_pairs(args.baseline, args.candidate, args.extractor, args.previous)
+    measure_pairs(args.baseline, args.candidate, args.extractor, args.previous, args.same_release)
