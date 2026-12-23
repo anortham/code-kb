@@ -54,8 +54,7 @@ Reuse the compiled SQLite statements for the walk, receiver owners and reference
 SQLite clears the bindings before reuse. Each execution supplies the current evidence and target.
 The connection closes at the end of the request. The server keeps no connection across calls.
 
-The reference query evaluates the claim condition once per candidate.
-A false claim still supplies evidence for type and member identifiers.
-Other misses return a null claim and leave the result map unchanged.
+For indexed targets, the resolver decides type and member claims. The query still supplies their evidence.
+SQLite filters other misses before it computes evidence. Removed targets need the claim condition for type and member sites too.
 Internal impact reports keep test identities and defer runner commands to final test selection.
 Full reference and context reports still build their normal sections.

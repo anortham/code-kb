@@ -2683,6 +2683,7 @@ impl<'a> Accounting<'a> {
                 let judged = self.judge(
                     &spec.name,
                     &other.symbol_id,
+                    false,
                     &chunk_rows,
                     &receiver_chain_statuses,
                 )?;
@@ -3250,6 +3251,7 @@ impl<'a> Accounting<'a> {
         &self,
         name: &str,
         target_id: &str,
+        use_resolver: bool,
         rows: &[&NameRow],
         receiver_chain_statuses: &HashMap<String, Option<i64>>,
     ) -> Result<HashMap<String, Judged>, QueryError> {
@@ -3318,22 +3320,21 @@ impl<'a> Accounting<'a> {
                 target_id,
                 pending,
                 identifiers,
-                chain_status_json
+                chain_status_json,
+                use_resolver
             ])?,
-            (None, false) => stmt.query(params![name, target_id, pending, identifiers])?,
+            (None, false) => {
+                stmt.query(params![name, target_id, pending, identifiers, use_resolver])?
+            }
         };
         let mut judged = HashMap::new();
         while let Some(row) = rows.next()? {
-            // Only unclaimed type and member rows carry negative evidence. Other misses are NULL.
-            let Some(claimed) = row.get::<_, Option<bool>>(2)? else {
-                continue;
-            };
             let source: String = row.get(0)?;
             let id: String = row.get(1)?;
             judged.insert(
                 format!("{source}:{id}"),
                 Judged {
-                    claimed,
+                    claimed: row.get(2)?,
                     basis: row.get(3)?,
                 },
             );
@@ -3410,6 +3411,7 @@ impl<'a> Accounting<'a> {
                 let judged = self.judge(
                     &spec.name,
                     &member.symbol_id,
+                    !absent_member,
                     &chunk_rows,
                     &receiver_chain_statuses,
                 )?;
@@ -6185,11 +6187,20 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
         absent_target,
         typed_receivers_cte,
     );
+    // Indexed type and member claims come from resolver_ids in claims(). Keep their
+    // evidence even without a predicate match. Removed targets need the predicate itself.
+    let resolver_site = "p.src = 'I' AND p.kind IN ('type_usage', 'member_access')";
+    let (claimed, keep) = if absent_target {
+        (
+            format!("CASE WHEN {resolver_site} THEN COALESCE(({predicate}), 0) ELSE 1 END"),
+            resolver_site.to_owned(),
+        )
+    } else {
+        // A competing definition must prove its own claim, even for these identifiers.
+        ("1".to_owned(), format!(":use_resolver AND {resolver_site}"))
+    };
     format!(
-        "{cte_prefix}SELECT p.src, p.row_id,
-                CASE WHEN {predicate} THEN 1
-                     WHEN p.src = 'I' AND p.kind IN ('type_usage', 'member_access')
-                     THEN 0 END AS claimed,
+        "{cte_prefix}SELECT p.src, p.row_id, {claimed} AS claimed,
                 {evidence} AS basis
          FROM (
              SELECT 'P' AS src, CAST(pr.rowid AS TEXT) AS row_id,
@@ -6216,7 +6227,8 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
          LEFT JOIN symbols s_from ON s_from.symbol_id = p.from_symbol_id
          {target_join}
          LEFT JOIN symbols {parent} ON {parent}.symbol_id = {target}.parent_symbol_id
-         {receiver_chain_status_join}"
+         {receiver_chain_status_join}
+         WHERE ({keep}) OR ({predicate})"
     )
 }
 
