@@ -5,27 +5,27 @@
   "assets": {
     "aarch64-apple-darwin": {
       "name": "julie-extract-v{VER}-aarch64-apple-darwin.tar.gz",
-      "sha256": "fb253cabdcd712ffdacdea7ff6cbee160e3014c9a9c1494a3064f57ac908bc5b"
+      "sha256": "a46cfdfd69a37160e7d0cc0da90f4fad3f2ab01a05fa411bce8918770e7858d4"
     },
     "x86_64-apple-darwin": {
       "name": "julie-extract-v{VER}-x86_64-apple-darwin.tar.gz",
-      "sha256": "bffae672b76823d5e4ba54f70fad0d92d3737d56530a186e0cf8c36d66c7a911"
+      "sha256": "2d0f82aa1e20491528ef03fd95d5bfbb7569bf32d3373336f2f445447c1a4fd2"
     },
     "x86_64-unknown-linux-gnu": {
       "name": "julie-extract-v{VER}-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "5b5f454060e5211c4be571dcde139743672f59bce7a2889eadb4e05b43000a1b"
+      "sha256": "cb057d58e875d6cd4ffbeee32606f898c5460a76d83ef422f56698bb3970dc62"
     },
     "aarch64-unknown-linux-gnu": {
       "name": "julie-extract-v{VER}-aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "96980b7be5321a7b263cbf2eb73880437034e227e588278ab3bac897b3bd5560"
+      "sha256": "4f83f6cc89dc6d4b53fd910686f3ca425490931e190e7971377b4b7a0fda57ed"
     },
     "x86_64-pc-windows-msvc": {
       "name": "julie-extract-v{VER}-x86_64-pc-windows-msvc.zip",
-      "sha256": "ff702145635d05e3a140bcfaa34947ae41cd2ed7f575ffa421850f611049efa1"
+      "sha256": "9edca0ca75182af027bde25ae7ef1f6c15ab8860b5829f5a6da4c712d5896211"
     },
     "aarch64-pc-windows-msvc": {
       "name": "julie-extract-v{VER}-aarch64-pc-windows-msvc.zip",
-      "sha256": "5fc7fca1a786a147696e7a1a83b7e2af7bef24628827d1276c13f53d62e5ffd7"
+      "sha256": "ba3b9bbbb420c2945eafb87db5603fd453af49bed9f1c097908affb915d19b9b"
     }
   }
 }

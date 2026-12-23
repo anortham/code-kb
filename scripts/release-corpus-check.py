@@ -68,8 +68,10 @@ def export(repo, ref, subdir, target):
 class Side:
     def __init__(self, label, bin_dir, scratch):
         self.label = label
-        self.code_kb = str(Path(bin_dir).expanduser().resolve() / "code-kb")
-        extractor = Path(bin_dir).expanduser().resolve() / "julie-extract"
+        directory = Path(bin_dir).expanduser().resolve()
+        suffix = ".exe" if os.name == "nt" else ""
+        self.code_kb = str(directory / f"code-kb{suffix}")
+        extractor = directory / f"julie-extract{suffix}"
         self.env = dict(os.environ)
         if extractor.exists():
             self.env["JULIE_EXTRACT_BIN"] = str(extractor)

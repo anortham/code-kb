@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.15.0 with 42 language IDs.
+3.16.0 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -153,6 +153,13 @@ re-exports, dynamically loaded modules and aliases can be missed. It uses up
 to 500 ms of the time remaining after the file's direct reports. It checks up
 to 12 constructors, 256 construction sites per owner and 24 module objects.
 An early stop sets `module_tests_incomplete` and warns in the text answer.
+
+## Julie 3.16 test selection facts
+
+[Julie 3.16.0](https://github.com/anortham/julie-extractors/releases/tag/v3.16.0)
+keeps schema 9 and extraction contract 4. It adds facts for Python allocation,
+literal dispatch keys in JavaScript, JSX, TypeScript and TSX, and CommonJS imports in TypeScript and TSX.
+The first query refreshes an older index.
 
 ## Julie 3.15 grammar and scan updates
 
@@ -526,7 +533,7 @@ a unique import in the same module. Nested expressions, indirect factories
 and equivalent constructs in other languages have no new coverage.
 A local Go value can use a qualified composite literal when its type fact matches the import.
 An indexed write to a Python or Go local before the call can make the receiver uncertain.
-The second research build marks a Python `__new__` that returns the same allocated local on every return.
+Julie 3.16.0 marks a Python `__new__` that returns the same allocated local on every return.
 It accepts a direct allocation through `object` or `super`. This is a source check.
 It cannot predict a runtime replacement of a base allocator or a metaclass.
 Go package functions use the same module and import checks as qualified literals. Calls across module boundaries get no new proof.
@@ -544,7 +551,7 @@ For JavaScript, JSX, TypeScript and TSX the research extractor records a
 direct table lookup by parameter and simple literal arguments. The selector
 compares a changed property with its previous value. It needs a proven
 dispatch call and the matching argument. Julie 3.15 releases lack these facts.
-The second research build checks top-level constant objects with unique plain keys.
+Julie 3.16.0 checks top-level constant objects with unique plain keys.
 It compares identifier and function values, including arrow functions.
 The table must fit in 16 KiB and have at most 200 entries.
 TypeScript and TSX recognize direct destructured imports from a literal CommonJS module.
