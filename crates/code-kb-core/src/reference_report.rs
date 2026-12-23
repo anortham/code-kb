@@ -3670,6 +3670,27 @@ impl<'a> Accounting<'a> {
                 return Ok(Some(Verdict::new(SiteLabel::Excluded, basis, false)));
             }
         }
+        if row.language == "python"
+            && target.language == "python"
+            && row.is_call()
+            && target.kind == "function"
+            && target.parent_symbol_id.is_none()
+        {
+            if target.path.ends_with(".pyi") {
+                return Ok(Some(Verdict::new(
+                    SiteLabel::Unresolved,
+                    "a stub declares no runtime body",
+                    false,
+                )));
+            }
+            if spec.group.len() == 1
+                && row.is_bare_use()
+                && self.direct_python_implementation(row, target)?
+                && self.other_import_matches(row, &spec.name, group_ids)? == 0
+            {
+                return Ok(Some(Verdict::new(SiteLabel::Proven, IMPORT_BASIS, true)));
+            }
+        }
         if let Some(line) = self.js_enclosing_binding_line(row, &spec.name)? {
             let is_shorthand_value_binding = match shorthand_site.shadow_id.as_deref() {
                 Some(shadow_id) => self
@@ -4353,6 +4374,30 @@ impl<'a> Accounting<'a> {
         Ok(&self.import_matches[&key])
     }
 
+    fn direct_python_implementation(
+        &self,
+        row: &NameRow,
+        target: &Symbol,
+    ) -> Result<bool, QueryError> {
+        if !target.path.ends_with(".py") {
+            return Ok(false);
+        }
+        let stub = format!("{}i", target.path);
+        let direct=self.with_statement(
+            "SELECT 1 FROM symbols stub
+             WHERE stub.path=?1 AND stub.name=?2 AND stub.kind='function' AND stub.parent_symbol_id IS NULL
+               AND EXISTS(SELECT 1 FROM symbols binding WHERE binding.path=?3 AND binding.name=?2
+                   AND binding.kind='import' AND binding.parent_symbol_id IS NULL
+                   AND json_extract(binding.metadata_json,'$.importedName')=?2)",
+            |stmt| stmt.exists(params![stub,target.name,row.path]),
+        )?;
+        Ok(direct
+            && self
+                .python_runtime_peer(&row.path, &target.name, &target.name, &stub)?
+                .as_deref()
+                == Some(target.symbol_id.as_str()))
+    }
+
     fn python_runtime_peer(
         &self,
         importer: &str,
@@ -4366,6 +4411,12 @@ impl<'a> Accounting<'a> {
         let Some(module) = runtime.strip_suffix(".py") else {
             return Ok(None);
         };
+        if self.with_statement(
+            "SELECT 1 FROM files WHERE path IN (?1||'/__init__.py',?1||'/__init__.pyi')",
+            |stmt| stmt.exists([module]),
+        )? {
+            return Ok(None);
+        }
         let module = module.replace('/', ".");
         let (package, leaf) = module.rsplit_once('.').unwrap_or(("", &module));
         let source = self.with_statement(

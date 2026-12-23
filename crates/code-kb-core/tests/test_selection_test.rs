@@ -811,7 +811,7 @@ fn removed_python_value_requires_a_getter_read_on_the_old_owner() {
 
 #[test]
 fn dispatch_keys_require_matching_literal_and_runner() {
-    let src = "const up = x => x;\nconst down = x => -x;\nconst table = { yes: up, no: up };\nfunction route(key) { return table[key](); }\nmodule.exports = {route};\n";
+    let src = "const up = x => x;\nconst down = x => -x;\nconst table = { yes: up, no: up };\nfunction route(key) { return table[key](); }\nconst separate = {yes: up, no: up};\nfunction proxy(k) { return separate[k](); }\nmodule.exports = {route,proxy};\n";
     for configured in [false, true] {
         let (_temp, workspace, conn) = changed(
             &[
@@ -826,10 +826,10 @@ fn dispatch_keys_require_matching_literal_and_runner() {
                 ("api.js", src),
                 (
                     "api.test.js",
-                    "const test = require('node:test');\nconst {route} = require('./api');\ntest('one', () => route('yes'));\ntest('two', () => route('no'));\ntest('three', () => route(process.env.MODE));\n",
+                    "const test = require('node:test');\nconst {route,proxy} = require('./api');\ntest('one', () => route('yes'));\ntest('two', () => route('no'));\ntest('three', () => route(process.env.MODE));\ntest('separate', () => proxy('yes'));\n",
                 ),
             ],
-            &[("api.js", &src.replace("yes: up", "yes: down"))],
+            &[("api.js", &src.replacen("yes: up", "yes: down", 1))],
         );
         let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
         let facts:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM symbols WHERE json_type(metadata_json,'$.dispatch_entries')='object')",[],|r|r.get(0)).unwrap();
@@ -1031,4 +1031,55 @@ fn go_local_reassignment_drops_construction_proof() {
         .collect::<Vec<_>>();
     names.sort();
     assert_eq!(names, ["TestInline", "TestLocal"], "{result:#?}");
+}
+
+#[test]
+fn python_stubs_cannot_supply_a_body_or_hide_a_direct_module_binding() {
+    let stub = "def cost() -> int: ...\n";
+    let source = "__all__ = ['cost']\ndef cost():\n    return 1\n";
+    let tests = "import pkg as p\nfrom pkg.item import cost\ndef test_direct():\n    assert cost()==1\ndef test_alias():\n    assert p.cost()==1\n";
+    for (extra, init, expected) in [
+        ("rival.py", "from .item import *\n", true),
+        (
+            "pkg/other.py",
+            "from .item import *\nfrom .other import *\n",
+            true,
+        ),
+        ("pkg/item/__init__.py", "from .item import *\n", false),
+    ] {
+        let (_temp, ws, conn) = changed(
+            &[
+                ("pkg/__init__.py", init),
+                ("pkg/item.py", source),
+                ("pkg/item.pyi", stub),
+                ("test_use.py", tests),
+                (extra, "def cost():\n    return 3\n"),
+            ],
+            &[("pkg/item.py", &source.replace("return 1", "return 2"))],
+        );
+        let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+        assert_eq!(
+            page.tests.iter().any(|t| t.name == "test_direct"),
+            expected,
+            "{extra} {page:#?}"
+        );
+        if extra != "rival.py" {
+            assert!(
+                !page.tests.iter().any(|t| t.name == "test_alias"),
+                "{extra} {page:#?}"
+            );
+        }
+    }
+    let (_temp, ws, conn) = changed(
+        &[
+            ("pkg/item.pyi", stub),
+            (
+                "test_use.py",
+                "from pkg.item import cost\ndef test_direct():\n    assert cost() == 1\n",
+            ),
+        ],
+        &[("pkg/item.pyi", "def cost() -> float: ...\n")],
+    );
+    let page = select_diff_tests(&ws, &conn, 2, 0, 3).unwrap();
+    assert!(page.tests.is_empty(), "{page:#?}");
 }

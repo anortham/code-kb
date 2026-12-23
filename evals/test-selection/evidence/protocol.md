@@ -99,3 +99,29 @@ Exclude validation calls and setup. This estimates fallback cost from the same r
 The audit rejects duplicate records, changed discovery, missing proof, wrong identities and commands on unrelated edits.
 A candidate must retain every baseline fault hit and add at least one.
 Report timing separately from accuracy.
+
+## Repeat the checks after the latency changes
+
+Keep both locks and the original replays. The follow-up uses the same projects.
+It tests regressions on known cases. It cannot estimate performance on unseen projects.
+Use the [second research build](julie-research-v2.json) for the new facts.
+The runner checks its hash before the replay. Keep the stock extractor in `.tools`.
+Finish all builds and tests before the timing run. The script rotates the three configurations for each fault.
+
+```sh
+python -B scripts/selection_pairs.py target/evidence-base.exe target/release/code-kb.exe ../julie-extractors/target/debug/julie-extract.exe > target/recheck-pairs.jsonl
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe --research-extractor ../julie-extractors/target/debug/julie-extract.exe > target/recheck-research.jsonl
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe > target/recheck-stock.jsonl
+python -B scripts/selection_holdout.py --binary target/release/code-kb.exe --color-package > target/recheck-color.jsonl
+python -B scripts/selection_audit.py evals/test-selection/evidence/replays/base-timed.jsonl target/recheck-stock.jsonl target/recheck-research.jsonl
+```
+
+For the separate development check, install Vitest 4.1.12 in a disposable folder.
+Give the script the folder with its `node_modules`.
+The script runs Vitest with Node and the arguments from the selected command.
+It checks each method against the whole suite and requires the other key to stay skipped.
+It also checks clean and unrelated edits. These projects do not contribute to the locked score.
+
+```sh
+python -B scripts/selection_vitest.py target/release/code-kb.exe ../julie-extractors/target/debug/julie-extract.exe target/runner
+```

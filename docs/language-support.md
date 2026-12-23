@@ -524,6 +524,11 @@ For inline calls, the report checks Python calls on directly imported classes
 and Go composite literals with an indexed owner. A qualified Go literal needs
 a unique import in the same module. Nested expressions, indirect factories
 and equivalent constructs in other languages have no new coverage.
+A local Go value can use a qualified composite literal when its type fact matches the import.
+An indexed write to a Python or Go local before the call can make the receiver uncertain.
+The second research build marks a Python `__new__` that returns the same allocated local on every return.
+It accepts a direct allocation through `object` or `super`. This is a source check.
+It cannot predict a runtime replacement of a base allocator or a metaclass.
 Go package functions use the same module and import checks as qualified literals. Calls across module boundaries get no new proof.
 
 Python field calls can use one same-file base, a class field with a declared
@@ -531,7 +536,7 @@ type and a factory with the same return type and a matching construction.
 The caller must construct the imported root. Multiple bases, custom initializers,
 field overrides and more complex factory bodies get no new proof.
 
-For a Python attribute removal or rename, the selector checks the previous
+For a Python attribute change, removal or rename, the selector checks the previous
 declaration and the same getter read in both revisions. It follows a direct
 `self` read on a top-level class. Writes and unused additions give no proof.
 
@@ -539,5 +544,10 @@ For JavaScript, JSX, TypeScript and TSX the research extractor records a
 direct table lookup by parameter and simple literal arguments. The selector
 compares a changed property with its previous value. It needs a proven
 dispatch call and the matching argument. Julie 3.15 releases lack these facts.
+The second research build checks top-level constant objects with unique plain keys.
+It compares identifier and function values, including arrow functions.
+The table must fit in 16 KiB and have at most 200 entries.
+TypeScript and TSX recognize direct destructured imports from a literal CommonJS module.
+A plain Node command cannot run JSX or TSX tests. Use a configured runner that supports them.
 Dynamic keys, indirect tables and equivalent constructs in other languages
 have no new proof. Runner configuration remains a separate requirement.
