@@ -7789,7 +7789,7 @@ fn java_import_path_sql(alias: &str) -> String {
     )
 }
 
-fn go_import_path_sql(alias: &str) -> String {
+pub(crate) fn go_import_path_sql(alias: &str) -> String {
     let import = format!("trim(substr({alias}.signature, 8))");
     format!(
         "CASE

@@ -114,9 +114,8 @@ impl Accounting<'_> {
         let Some(manifest) = module(&row.path)? else {
             return Ok(false);
         };
-        if module(&definition.path)?.as_ref()!=Some(&manifest) ||
-            self.with_statement("SELECT 1 FROM symbols WHERE path=?1 AND json_extract(metadata_json,'$.directive')='replace'",|s|s.exists([manifest]))? {
-            return Ok(false)
+        if module(&definition.path)?.as_ref() != Some(&manifest) {
+            return Ok(false);
         }
         let dir = definition.path.rsplit_once('/').map_or("", |(d, _)| d);
         let prefix = if dir.is_empty() {
@@ -133,15 +132,23 @@ impl Accounting<'_> {
             return Ok(false);
         }
         let proof = crate::queries::go_import_owner_sql("d", "?2", "?3", "'go'");
+        let import = crate::queries::go_import_path_sql("binding");
         let sql = format!(
             "SELECT 1 FROM symbols d WHERE d.symbol_id=?1 AND {proof}
+            AND NOT EXISTS (
+                SELECT 1 FROM structural_facts replacement
+                JOIN symbols binding ON binding.path=?3 AND binding.name=?4 AND binding.kind='import'
+                WHERE replacement.path=?5 AND replacement.pattern_id='gomod.replace.v1'
+                AND instr(({import}) || '/',json_extract(replacement.metadata_json,'$.module_path') || '/')=1
+            )
             AND (SELECT count(*) FROM symbols WHERE path=?3 AND name=?4)=1"
         );
         Ok(self.conn.prepare(&sql)?.exists(params![
             id,
             format!("{alias}.{name}"),
             row.path,
-            alias
+            alias,
+            manifest
         ])?)
     }
 }

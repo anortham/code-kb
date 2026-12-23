@@ -846,3 +846,46 @@ fn dispatch_keys_require_matching_literal_and_runner() {
         }
     }
 }
+
+#[test]
+fn go_wrapper_checks_module_boundaries_replacements_and_build_variants() {
+    for (extra_path, extra, expected) in [
+        ("notes.md", "No other package.", 1),
+        (
+            "go.mod",
+            "module example.org/cart\n\ngo 1.22\nreplace example.org/cart/rates => ../external\n",
+            0,
+        ),
+        ("rates/go.mod", "module example.org/cart/rates\n", 0),
+        (
+            "rates/alt.go",
+            "//go:build alternate\n\npackage rates\nfunc Charge() int { return 5 }\n",
+            0,
+        ),
+    ] {
+        let (_temp, workspace, conn) = changed(
+            &[
+                ("go.mod", "module example.org/cart\n\ngo 1.22\n"),
+                (
+                    "rates/price.go",
+                    "//go:build !alternate\n\npackage rates\nfunc Charge() int { return 1 }\n",
+                ),
+                (
+                    "quote.go",
+                    "package cart\nimport r \"example.org/cart/rates\"\nfunc Quote() int { return r.Charge() }\n",
+                ),
+                (
+                    "quote_test.go",
+                    "package cart_test\nimport \"testing\"\nimport c \"example.org/cart\"\nfunc TestQuote(t *testing.T) { if c.Quote()!=1 { t.Fail() } }\n",
+                ),
+                (extra_path, extra),
+            ],
+            &[(
+                "rates/price.go",
+                "//go:build !alternate\n\npackage rates\nfunc Charge() int { return 2 }\n",
+            )],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        assert_eq!(page.tests.len(), expected, "{extra_path} {page:#?}");
+    }
+}
