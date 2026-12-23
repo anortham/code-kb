@@ -70,6 +70,23 @@ test('text', () => assert.equal(encode('text', 'af'), 'AF'));
         "hex: s => upper(s)", (".::codec.test.js::test::text",))
 
 
+def color_package():
+    goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], text=True).strip())
+    files = {path.name: path.read_text(encoding="utf8")
+             for path in (goroot / "src/image/color").glob("*.go")}
+    files["go.mod"] = "module example.net/color\n\ngo 1.23\n"
+    files["fees.go"] = "package color\nfunc unused(n int) int { return n + 7 }\n"
+    controls = (
+        "YCbCrRoundtrip", "YCbCrToRGBConsistency", "YCbCrGray", "NYCbCrAAlpha",
+        "NYCbCrAYCbCr", "CMYKRoundtrip", "CMYKToRGBConsistency", "CMYKGray", "SqDiff",
+    )
+    return Probe(
+        "color-package", "go", files, {".::.::TestPalette"}, "color.go",
+        "return i\n", "return 0\n", "return i + 0\n",
+        tuple(f".::.::Test{name}" for name in controls),
+    )
+
+
 def manifest(cases):
     return {p.name: dict(runner=p.runner, affected=sorted(p.affected), controls=p.unaffected,
                          variants={edit: {path: hashlib.sha256(src.encode()).hexdigest()
@@ -129,6 +146,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--freeze", action="store_true")
     group.add_argument("--binary", type=Path)
+    parser.add_argument("--color-package", action="store_true")
     parser.add_argument("--research-extractor", type=Path)
     args = parser.parse_args()
     if args.research_extractor:
@@ -138,13 +156,14 @@ if __name__ == "__main__":
         os.environ["JULIE_EXTRACT_BIN"] = str(args.research_extractor.resolve(strict=True))
     else:
         os.environ.pop("JULIE_EXTRACT_BIN", None)
-    cases = list(projects())
+    cases = [color_package()] if args.color_package else list(projects())
+    lock = LOCK.with_name("color.json") if args.color_package else LOCK
     data = json.dumps(manifest(cases), sort_keys=True, indent=2) + "\n"
     if args.freeze:
-        with LOCK.open("x", encoding="utf8") as out:
+        with lock.open("x", encoding="utf8") as out:
             out.write(data)
     else:
-        if LOCK.read_text(encoding="utf8") != data:
+        if lock.read_text(encoding="utf8") != data:
             raise ValueError("Evaluation inputs differ from the lock")
         os.environ.update(CODE_KB_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1",
                           PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="-p no:cacheprovider",
