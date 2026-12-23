@@ -2429,44 +2429,14 @@ fn test_cli_stats_scoped_errors_no_cross_workspace_leak() {
 
     let src_dir = root.join("src");
     std::fs::create_dir_all(&src_dir).unwrap();
-    let content = "// 40 bytes line of source code text!\n".repeat(10);
-    let file_bytes = content.len() as i64;
-    let hash = format!("blake3:{}", blake3::hash(content.as_bytes()).to_hex());
+    let content = format!(
+        "pub fn sample_func() {{\n{}}}\n",
+        "    println!(\"line\");\n".repeat(20)
+    );
+    let file_bytes = content.len();
     std::fs::write(src_dir.join("lib.rs"), &content).unwrap();
-
-    let conn = code_kb_core::open_read_write(&db_path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE files (
-            file_id TEXT PRIMARY KEY, path TEXT, language TEXT, content_hash TEXT,
-            content_bytes INTEGER, line_count INTEGER, indexed_at TEXT
-        );
-        CREATE TABLE symbols (
-            symbol_id TEXT PRIMARY KEY, file_id TEXT, path TEXT, language TEXT, name TEXT, kind TEXT,
-            signature TEXT, doc_comment TEXT, visibility TEXT, parent_symbol_id TEXT,
-            start_line INTEGER, start_column INTEGER, end_line INTEGER, end_column INTEGER,
-            start_byte INTEGER, end_byte INTEGER, body_start_line INTEGER,
-            body_start_column INTEGER, body_end_line INTEGER, body_end_column INTEGER,
-            body_start_byte INTEGER, body_end_byte INTEGER, body_hash TEXT,
-            semantic_group TEXT, is_test INTEGER, test_container INTEGER
-        );",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO files VALUES ('f1', 'src/lib.rs', 'rust', ?1, ?2, 10, '2026-01-01')",
-        rusqlite::params![hash, file_bytes],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO symbols VALUES (
-            's1', 'f1', 'src/lib.rs', 'rust', 'sample_func', 'function',
-            'pub fn sample_func()', NULL, 'pub', NULL,
-            1, 0, 2, 1, 0, ?1, 1, 20, 2, 1, 20, ?1, 'b3:hash',
-            NULL, 0, 0
-        )",
-        rusqlite::params![file_bytes],
-    )
-    .unwrap();
-    drop(conn);
+    let workspace = code_kb_core::Workspace::new(root.clone());
+    code_kb_core::scan_workspace(&workspace, &db_path, false).unwrap();
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_code-kb"));
     cmd.arg("serve")
@@ -2516,7 +2486,6 @@ fn test_cli_stats_scoped_errors_no_cross_workspace_leak() {
     assert_eq!(recent_errors.len(), 1);
     assert_eq!(recent_errors[0]["error_message"], local_error);
 
-    // 5. Test grounded token savings calculation for file_skeleton
     let skeleton_req = json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -2529,19 +2498,22 @@ fn test_cli_stats_scoped_errors_no_cross_workspace_leak() {
             }
         }
     });
-    let mut skel_line = serde_json::to_string(&skeleton_req).unwrap();
-    skel_line.push('\n');
-    stdin.write_all(skel_line.as_bytes()).unwrap();
-    stdin.flush().unwrap();
-
-    let mut skel_resp_line = String::new();
-    reader.read_line(&mut skel_resp_line).unwrap();
-    let resp_skel: Value = serde_json::from_str(&skel_resp_line).unwrap();
-    assert_eq!(resp_skel["id"], 4);
-    assert_ne!(resp_skel["result"]["isError"], true);
-    let skel_text = resp_skel["result"]["content"][0]["text"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let resp_skel = loop {
+        let response = mcp_request(&mut stdin, &mut reader, &skeleton_req);
+        assert_eq!(response["id"], 4);
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        if !result_text(&response["result"]).starts_with("Indexing ") {
+            break response;
+        }
+        assert!(Instant::now() < deadline, "{response}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let skel_text = result_text(&resp_skel["result"]);
+    assert!(skel_text.contains("sample_func"), "{skel_text}");
     let skel_tokens = skel_text.len() / 4;
-    let expected_saved = ((file_bytes as usize) / 4).saturating_sub(skel_tokens);
+    let expected_saved = (file_bytes / 4).checked_sub(skel_tokens).unwrap();
+    assert!(expected_saved > 0);
 
     let stats_json = cli_stats_json(&root, telem_dir.path(), &["--workspace"]);
 
