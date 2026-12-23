@@ -859,3 +859,27 @@ fn a_rename_alone_never_proves_a_changed_member() {
             .all(|r| r["changes"].as_array().unwrap().is_empty())
     );
 }
+
+#[test]
+fn runtime_import_with_a_stub_has_the_same_command_in_cli_and_mcp() {
+    let repo = code_kb_core::safe_tempdir();
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    write(root, "pkg/__init__.py", "");
+    write(root, "pkg/unit.py", "def convert(n):\n    return n\n");
+    write(root, "pkg/unit.pyi", "def convert(n: int) -> int: ...\n");
+    write(root, "pytest.ini", "[pytest]\n");
+    write(
+        root,
+        "test_unit.py",
+        "from pkg.unit import convert\ndef test_unit():\n    assert convert(1)==1\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    write(root, "pkg/unit.py", "def convert(n):\n    return n + 1\n");
+    let text = cli_text(root, &["blast-radius", "--tests-only"]);
+    assert!(text.contains("pytest test_unit.py::test_unit"), "{text}");
+    let mut mcp = McpSession::start(root);
+    let result = mcp.call(root, "blast_radius", json!({"tests_only":true}));
+    assert_eq!(result_text(&result), text);
+}

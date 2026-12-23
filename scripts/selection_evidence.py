@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 from precision_runner import intended_ids, run_inventory
 
@@ -197,7 +198,7 @@ def runner_command(command):
     )
 
 
-def measure(binary, root, probe):
+def measure(binary, root, probe, observe=None):
     case = {"runner": probe.runner}
     for name, source in probe.files.items():
         path = root / name
@@ -216,10 +217,13 @@ def measure(binary, root, probe):
         expected.update(dict.fromkeys(probe.unaffected, "passed"))
         suite = run_inventory(root, case)
         check_inventory(suite, expected)
+        start = time.perf_counter()
         report = json.loads(subprocess.check_output(
             [binary, "--root", root, "--json", "blast-radius", "--tests-only"],
             cwd=root, timeout=60,
         ))
+        query_seconds = time.perf_counter() - start
+        command_seconds = 0.0
         membership = {}
         for test in report["tests"]:
             command = test["command"]
@@ -227,6 +231,7 @@ def measure(binary, root, probe):
             ids = intended_ids(invocation, case, suite["cases"])
             selected = run_inventory(root, case, invocation)
             check_inventory(selected, {key: expected[key] for key in ids})
+            command_seconds += selected["seconds"]
             membership[command] = selected["cases"]
         record = {
             "probe": probe.name,
@@ -236,6 +241,10 @@ def measure(binary, root, probe):
             "report": report,
             "membership": membership,
         }
+        if observe:
+            record.update(query_seconds=query_seconds, suite_seconds=suite["seconds"],
+                          command_seconds=command_seconds)
+            observe(binary, root, probe, record)
         print(json.dumps(record), flush=True)
         for name in changes:
             (root / name).write_text(probe.files[name], encoding="utf-8")

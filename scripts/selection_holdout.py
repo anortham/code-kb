@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 from selection_evidence import Probe, measure
 
@@ -76,12 +77,67 @@ def manifest(cases):
                                    for edit, changes in p.variants()}) for p in cases}
 
 
+def observe(binary, root, probe, record):
+    actual = [case["id"] for cases in record["membership"].values() for case in cases]
+    expected = probe.affected if record["edit"] in ("fault", "valid") else set()
+    record["wrong"] = sorted(set(actual) - expected)
+    record["hit"] = bool(expected.intersection(actual))
+    record["elapsed"] = record["query_seconds"] + record["command_seconds"]
+    if not record["hit"]:
+        record["elapsed"] += record["suite_seconds"]
+    if record["edit"] != "fault":
+        return
+    text = subprocess.check_output(
+        [binary, "--root", root, "blast-radius", "--tests-only"],
+        cwd=root, text=True, encoding="utf8", timeout=60,
+    )
+    with subprocess.Popen(
+        [binary, "serve", "--root", root], cwd=root, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, text=True, encoding="utf8",
+    ) as child:
+        def request(number, method, params):
+            packet = dict(jsonrpc="2.0", id=number, method=method, params=params)
+            child.stdin.write(json.dumps(packet) + "\n")
+            child.stdin.flush()
+            return json.loads(child.stdout.readline())["result"]
+
+        try:
+            request(1, "initialize", dict(protocolVersion="2024-11-05", capabilities={},
+                                         clientInfo=dict(name="selection", version="1")))
+            args = dict(name="blast_radius", arguments=dict(project_root=str(root), tests_only=True))
+            record["warm_ms"] = []
+            record["rss"] = []
+            for number in range(2, 8):
+                start = time.perf_counter()
+                response = request(number, "tools/call", args)
+                elapsed = 1000 * (time.perf_counter() - start)
+                if response.get("isError") or response["content"][0]["text"].strip() != text.strip():
+                    raise ValueError(f"CLI and MCP differ for {probe.name}: {response} / {text}")
+                if number > 2:
+                    record["warm_ms"].append(elapsed)
+                if os.name == "nt" and number in (2, 7):
+                    record["rss"].append(int(subprocess.check_output([
+                        "powershell.exe", "-NoProfile", "-Command",
+                        f"(Get-Process -Id {child.pid}).WorkingSet64",
+                    ], timeout=10)))
+        finally:
+            child.kill()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--freeze", action="store_true")
     group.add_argument("--binary", type=Path)
+    parser.add_argument("--research-extractor", type=Path)
     args = parser.parse_args()
+    if args.research_extractor:
+        pin = json.loads(LOCK.with_name("julie-research.json").read_text())
+        if hashlib.sha256(args.research_extractor.read_bytes()).hexdigest() != pin["windows_debug_sha256"]:
+            raise ValueError("Unverified research extractor")
+        os.environ["JULIE_EXTRACT_BIN"] = str(args.research_extractor.resolve(strict=True))
+    else:
+        os.environ.pop("JULIE_EXTRACT_BIN", None)
     cases = list(projects())
     data = json.dumps(manifest(cases), sort_keys=True, indent=2) + "\n"
     if args.freeze:
@@ -95,4 +151,4 @@ if __name__ == "__main__":
                           GOWORK="off", GOFLAGS="-count=1")
         for project in cases:
             with tempfile.TemporaryDirectory() as directory:
-                measure(args.binary.resolve(strict=True), Path(directory), project)
+                measure(args.binary.resolve(strict=True), Path(directory), project, observe)
