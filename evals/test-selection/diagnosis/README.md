@@ -6,12 +6,14 @@ This [test-only patch](trace.patch) applies to a disposable Git export of S3 at 
 
 Start in the `feat/test-selection` worktree root. Use a fresh directory, even when the original local run is available.
 
+Keep the original Linux 3.14.0 executable at `target/selection/legacy-3.14/julie-extract`. The probe checks its original digest. The product uses its own executable under `.tools`. For the historical evaluator itself, use the pre-upgrade revision `f731f3d` with its matching restore script.
+
 ```bash
 set -eo pipefail
 mkdir -p target/selection/diagnosis
 DIAG=$(mktemp -d "$PWD/target/selection/diagnosis/probe-XXXXXXXX")
 patch="$PWD/evals/test-selection/diagnosis/trace.patch"
-export JULIE_EXTRACT_BIN="$PWD/.tools/julie-extract"
+export JULIE_EXTRACT_BIN="$PWD/target/selection/legacy-3.14/julie-extract"
 mkdir "$DIAG/probe-src"
 git archive 7de5cd619e4c91afc297188c745d03a559b4a69e | tar -x -C "$DIAG/probe-src"
 (
@@ -55,7 +57,7 @@ This needs the private trial checkout, its original [environment](../protocol.md
 From the worktree root, set `PROBE` to the absolute path of the libtest executable built above. For the original host, recover the interpreter and dependency paths from `baseline.lock`. Set `PYTEST_ADDOPTS`, `PYTHONPATH` and `CODE_KB_PYTHON` as recorded. Put the directory containing that Python first on `PATH`.
 
 ```bash
-export JULIE_EXTRACT_BIN="$PWD/.tools/julie-extract"
+export JULIE_EXTRACT_BIN="$PWD/target/selection/legacy-3.14/julie-extract"
 export CODE_KB_NO_TELEMETRY=1
 run="$PWD/target/selection/diagnosis/$(date -u +%Y%m%dT%H%M%SZ)"
 python3 -B scripts/selection_diagnosis.py --out "$run/full" --probe "$PROBE"

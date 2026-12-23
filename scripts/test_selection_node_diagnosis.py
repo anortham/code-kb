@@ -120,7 +120,7 @@ def observe(folder, variant):
 
 def inspect_selection(folder):
     with trial.snapshot(folder, "fault") as root:
-        env = diagnosis.probe_environment(trial.ROOT / ".tools/julie-extract")
+        env = diagnosis.probe_environment()
         page = json.loads(
             trial.call(
                 root,

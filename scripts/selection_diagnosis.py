@@ -348,7 +348,7 @@ def attempt(case, full, record, withheld):
     return result | {"status": status, "actual": actual}
 
 
-def probe_environment(extractor):
+def probe_environment(extractor=trial.OUT / "legacy-3.14/julie-extract"):
     trial.require(
         trial.digest(extractor.read_bytes()) == trial.PIN["julie"], "wrong extractor"
     )
@@ -404,7 +404,7 @@ def trace_snapshot(study, out, probe, env, key):
 
 def investigate(study, out, probe, cases, keys):
     trial.require(probe.is_file(), "missing test-only probe")
-    env = probe_environment(trial.ROOT / ".tools/julie-extract")
+    env = probe_environment()
     (out / "probes").mkdir()
     (out / "facts").mkdir()
     commands = {}
