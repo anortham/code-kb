@@ -2032,7 +2032,7 @@ impl<'a> Accounting<'a> {
         let owner_rows = owner_slot
             .as_mut()
             .expect("receiver-chain owner query was just prepared")
-            .query_map(params![pending_json], |row| {
+            .query_map(params![pending_json, true], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;

@@ -97,6 +97,126 @@ pub(super) fn loose_head_hint(root: &Path) -> Option<String> {
     (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_git {
+    use super::*;
+    use std::env;
+    use std::ffi::OsStr;
+    use std::os::windows::fs::MetadataExt;
+
+    const INSTALL: &str = r"C:\Program Files\Git";
+
+    fn plain(path: &Path) -> bool {
+        // Junctions also have FILE_ATTRIBUTE_REPARSE_POINT.
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+    }
+
+    fn standard_launcher(path: &OsStr) -> Option<()> {
+        let install = Path::new(INSTALL);
+        if PathBuf::from(env::var_os("ProgramFiles")?).join("Git") != install {
+            return None;
+        }
+        let windows = PathBuf::from(env::var_os("SystemRoot")?);
+        let executable = env::current_exe().ok()?;
+        let first = [
+            executable.parent()?.to_owned(),
+            windows.join("System32"),
+            windows,
+        ];
+        for dir in first.into_iter().chain(env::split_paths(path)) {
+            if !dir.is_absolute() {
+                return None;
+            }
+            let git = dir.join("git.exe");
+            if git.try_exists().ok()? {
+                return (dir == install.join("cmd") && plain(&dir) && plain(&git)).then_some(());
+            }
+        }
+        None
+    }
+
+    // The Git for Windows cmd launcher adds its tools and HOME/bin for filters and hooks.
+    // Leave nonstandard layouts and environment setup to the launcher.
+    pub(super) fn command() -> Option<Command> {
+        let path = env::var_os("PATH")?;
+        standard_launcher(&path)?;
+        let install = Path::new(INSTALL);
+        let bin = install.join(r"mingw64\bin");
+        let git = bin.join("git.exe");
+        let usr = install.join(r"usr\bin");
+        if !git.ancestors().take(5).all(plain)
+            || !usr.ancestors().take(2).all(plain)
+            || install.join(r"etc\git-bash.config").try_exists().ok()?
+        {
+            return None;
+        }
+        let home = match env::var_os("HOME") {
+            Some(home) => home,
+            None => {
+                let mut home = env::var_os("HOMEDRIVE")?;
+                home.push(env::var_os("HOMEPATH")?);
+                if home != env::var_os("USERPROFILE")? || !Path::new(&home).is_dir() {
+                    return None;
+                }
+                home
+            }
+        };
+        let home = Path::new(&home);
+        if !home.is_absolute()
+            || home.to_str()?.contains(';')
+            || home.to_str()?.encode_utf16().count() >= 253
+        {
+            return None;
+        }
+        let mut search = env::join_paths([bin, usr, home.join("bin")]).ok()?;
+        search.push(";");
+        search.push(path);
+        let mut command = Command::new(git);
+        command
+            .env("PATH", search)
+            .env("MSYSTEM", "MINGW64")
+            .env("HOME", home);
+        if env::var_os("PLINK_PROTOCOL").is_none_or(|v| v.is_empty()) {
+            command.env("PLINK_PROTOCOL", "ssh");
+        }
+        Some(command)
+    }
+
+    #[test]
+    fn leave_shadowed_git_and_relative_paths_to_normal_resolution() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("git.exe"), b"").unwrap();
+        for dir in [temp.path(), Path::new("custom")] {
+            let path = env::join_paths([dir, &Path::new(INSTALL).join("cmd")]).unwrap();
+            assert!(standard_launcher(&path).is_none());
+        }
+    }
+
+    #[test]
+    fn direct_git_preserves_config_and_helper_search_paths() {
+        if command().is_none() {
+            return;
+        }
+        for args in [
+            &["config", "--show-origin", "--list", "-z"][..],
+            &[
+                "-c",
+                r#"alias.kb-env=!printf '%s\n' "$HOME" "$PATH" "$MSYSTEM" "$PLINK_PROTOCOL" "$GIT_EXEC_PATH""#,
+                "kb-env",
+            ][..],
+        ] {
+            let run = |mut cmd: Command| {
+                let out = cmd.args(args).output().unwrap();
+                assert!(out.status.success());
+                out.stdout
+            };
+            let wrapper = run(Command::new("git"));
+            let actual = run(command().unwrap());
+            assert!(wrapper == actual);
+        }
+    }
+}
+
 impl Git {
     fn selection_patch(&self, base: &str) -> Result<(Vec<u8>, bool), EditCheckError> {
         self.stdout_capped(
@@ -210,6 +330,9 @@ impl Git {
     }
 
     fn command(&self) -> Command {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let mut command = windows_git::command().unwrap_or_else(|| Command::new("git"));
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
         let mut command = Command::new("git");
         command
             .args(["--literal-pathspecs", "-c", "core.quotepath=false", "-C"])

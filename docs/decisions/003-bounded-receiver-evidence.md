@@ -58,3 +58,15 @@ For indexed targets, the resolver decides type and member claims. The query stil
 SQLite filters other misses before it computes evidence. Removed targets need the claim condition for type and member sites too.
 Internal impact reports keep test identities and defer runner commands to final test selection.
 Full reference and context reports still build their normal sections.
+
+### Shared receiver query and caller targets
+
+The caller walk selects pending row IDs for the current symbols and their constructor parents.
+It submits up to 200 IDs at a time to the same prepared owner query as the report.
+The report keeps its own chunk limit, file language fallback and import filter.
+The walk uses only the caller language and drops unknown owners from its lookup.
+The two paths share compiled SQL. Each supplies its own row IDs and reads its own results.
+
+The walk groups direct targets and constructor parents before it checks pending calls.
+Each row keeps the original symbol, depth and path through the constructor.
+This lets SQLite compile the pending call condition once per walk statement.
