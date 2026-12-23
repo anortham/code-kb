@@ -3558,7 +3558,9 @@ impl<'a> Accounting<'a> {
                 false,
             )));
         }
-        if spec.group.len() == 1 && self.constructed_owner(row, target)? {
+        if spec.group.len() == 1
+            && (self.constructed_owner(row, target)? || self.python_field_owner(row, target)?)
+        {
             return Ok(Some(Verdict::new(
                 SiteLabel::Proven,
                 "receiver type",

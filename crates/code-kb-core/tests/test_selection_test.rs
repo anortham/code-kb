@@ -761,3 +761,25 @@ fn go_wrapper_uses_the_imported_package_only() {
         assert_eq!(page.tests.len(), expected, "{page:#?}");
     }
 }
+
+#[test]
+fn python_field_requires_matching_factory_and_no_override() {
+    for (subclass, expected) in [("pass", 1), ("rate = Other()", 0)] {
+        let src = format!(
+            "class Price:\n    def total(self):\n        return 1\nclass Other:\n    def total(self):\n        return 3\ndef create() -> Price:\n    return Price()\nclass Base:\n    rate: Price = create()\nclass Cart(Base):\n    {subclass}\n"
+        );
+        let (_temp, workspace, conn) = changed(
+            &[
+                ("price.py", &src),
+                (
+                    "test_cart.py",
+                    "from price import Cart\ndef test_rate():\n    cart = Cart()\n    assert cart.rate.total()\n",
+                ),
+                ("pytest.ini", "[pytest]\n"),
+            ],
+            &[("price.py", &src.replace("return 1", "return 2"))],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        assert_eq!(page.tests.len(), expected, "{page:#?}");
+    }
+}

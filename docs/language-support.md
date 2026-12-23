@@ -525,3 +525,8 @@ and Go composite literals with an indexed owner. A qualified Go literal needs
 a unique import in the same module. Nested expressions, indirect factories
 and equivalent constructs in other languages have no new coverage.
 Go package functions use the same module and import checks as qualified literals. Calls across module boundaries get no new proof.
+
+Python field calls can use one same-file base, a class field with a declared
+type and a factory with the same return type and a matching construction.
+The caller must construct the imported root. Multiple bases, custom initializers,
+field overrides and more complex factory bodies get no new proof.
