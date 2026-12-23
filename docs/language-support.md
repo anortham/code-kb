@@ -534,3 +534,10 @@ field overrides and more complex factory bodies get no new proof.
 For a Python attribute removal or rename, the selector checks the previous
 declaration and the same getter read in both revisions. It follows a direct
 `self` read on a top-level class. Writes and unused additions give no proof.
+
+For JavaScript, JSX, TypeScript and TSX the research extractor records a
+direct table lookup by parameter and simple literal arguments. The selector
+compares a changed property with its previous value. It needs a proven
+dispatch call and the matching argument. Julie 3.15 releases lack these facts.
+Dynamic keys, indirect tables and equivalent constructs in other languages
+have no new proof. Runner configuration remains a separate requirement.

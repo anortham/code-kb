@@ -538,3 +538,138 @@ impl EvidenceMap {
         Ok(())
     }
 }
+
+impl EvidenceMap {
+    pub(super) fn dispatch_values(
+        &mut self,
+        ws: &Workspace,
+        conn: &Connection,
+        revision: &str,
+        path: &str,
+        ranges: &[(usize, usize)],
+        budget: &mut Budget,
+    ) -> Result<(), QueryError> {
+        let mut stmt=conn.prepare(
+            "SELECT table_var.name,entry.name,entry.signature,entry.start_line,i.containing_symbol_id,
+                    json_extract(i.metadata_json,'$.dispatch_parameter.position')
+             FROM symbols table_var
+             JOIN symbols entry ON entry.parent_symbol_id=table_var.symbol_id AND entry.kind='property'
+             JOIN identifiers i ON i.path=table_var.path AND i.name=table_var.name
+             WHERE table_var.path=?1 AND table_var.kind='variable' AND table_var.parent_symbol_id IS NULL
+             AND json_extract(table_var.metadata_json,'$.isConst')=1
+             AND json_extract(i.metadata_json,'$.dispatch_parameter.position') IS NOT NULL
+             AND (SELECT count(*) FROM symbols WHERE path=?1 AND name=table_var.name)=1
+             AND (SELECT count(*) FROM symbols WHERE parent_symbol_id=table_var.symbol_id AND name=entry.name)=1
+             LIMIT 201")?;
+        let entries = stmt
+            .query_map([path], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? as usize,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if entries.len() > MAX_RESULT_LIMIT || budget.take().is_none() {
+            self.limits.insert(EXTRA_CUT.into());
+            return Ok(());
+        }
+        let changed = crate::edit_check::with_previous_file(ws, revision, path, |old| {
+            let mut before=old.prepare("SELECT e.signature,e.start_line FROM symbols t JOIN symbols e ON e.parent_symbol_id=t.symbol_id
+                WHERE t.path=?1 AND t.name=?2 AND t.parent_symbol_id IS NULL AND t.kind='variable' AND e.kind='property' AND e.name=?3 LIMIT 2")?;
+            let mut changed = Vec::new();
+            for (table, key, value, line, id, position) in entries {
+                if !self
+                    .actual
+                    .get(path)
+                    .is_some_and(|rs| rs.iter().any(|&(a, b)| a <= line && line <= b))
+                {
+                    continue;
+                }
+                let values = before
+                    .query_map(params![path, table, key], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let [(previous, start)] = values.as_slice()
+                    && previous != &value
+                    && ranges.iter().any(|&(a, b)| a <= *start && *start <= b)
+                {
+                    changed.push((key, line, id, position));
+                }
+            }
+            Ok(changed)
+        });
+        let Ok(Some(changed)) = changed else {
+            self.limits
+                .insert("Earlier dispatch values could not be checked.".into());
+            return Ok(());
+        };
+        let mut reporter = ImpactReporter::new(conn, &ws.root);
+        for (key, line, id, position) in changed {
+            let Some(dispatch) = queries::get_symbol_by_id(conn, &id)? else {
+                continue;
+            };
+            let Some(remaining) = budget.take() else {
+                self.limits.insert(EXTRA_CUT.into());
+                break;
+            };
+            let mut report = reporter.report_within(&dispatch, remaining)?;
+            if unchecked_site_count(&report) > 0 {
+                self.limits
+                    .insert("Some dispatch callers were not checked.".into());
+            }
+            let mut argument=conn.prepare("SELECT json_extract(metadata_json,?5) FROM identifiers
+               WHERE path=?1 AND containing_symbol_id=?2 AND start_line=?3 AND name=?4 AND kind='call' LIMIT 2")?;
+            let mut matched = HashSet::new();
+            for site in &report.sites {
+                if site.label != crate::models::SiteLabel::Proven {
+                    continue;
+                }
+                let Some(start) = site.site.start_line else {
+                    continue;
+                };
+                let values = argument
+                    .query_map(
+                        params![
+                            site.site.path,
+                            site.site.from_symbol_id,
+                            start as i64,
+                            dispatch.name,
+                            format!("$.literal_arguments.\"{position}\"")
+                        ],
+                        |r| r.get::<_, Option<String>>(0),
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if matches!(values.as_slice(),[Some(v)] if v==&key) {
+                    matched.insert(site.site.from_symbol_id.clone());
+                }
+            }
+            report
+                .sites
+                .retain(|s| matched.contains(&s.site.from_symbol_id));
+            report.tests.retain(|t| matched.contains(&t.symbol_id));
+            self.record_report(
+                &report,
+                &[Link {
+                    change: Change {
+                        path: path.into(),
+                        line,
+                        side: "worktree",
+                    },
+                    subject: key,
+                    relation: "caller",
+                    binding: Binding::Proven,
+                    hops: 1,
+                }],
+            );
+        }
+        Ok(())
+    }
+}

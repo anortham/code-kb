@@ -807,3 +807,42 @@ fn removed_python_value_requires_a_getter_read_on_the_old_owner() {
         assert_eq!(page.tests.len(), expected, "{page:#?}");
     }
 }
+
+#[test]
+fn dispatch_keys_require_matching_literal_and_runner() {
+    let src = "const up = x => x;\nconst down = x => -x;\nconst table = { yes: up, no: up };\nfunction route(key) { return table[key](); }\nmodule.exports = {route};\n";
+    for configured in [false, true] {
+        let (_temp, workspace, conn) = changed(
+            &[
+                (
+                    "package.json",
+                    if configured {
+                        r#"{"scripts":{"test":"node --test"}}"#
+                    } else {
+                        "{}"
+                    },
+                ),
+                ("api.js", src),
+                (
+                    "api.test.js",
+                    "const test = require('node:test');\nconst {route} = require('./api');\ntest('one', () => route('yes'));\ntest('two', () => route('no'));\ntest('three', () => route(process.env.MODE));\n",
+                ),
+            ],
+            &[("api.js", &src.replace("yes: up", "yes: down"))],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        let facts:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM identifiers WHERE json_extract(metadata_json,'$.dispatch_parameter.position')=0)",[],|r|r.get(0)).unwrap();
+        if configured && facts {
+            assert_eq!(
+                page.tests
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["one"],
+                "{page:#?}"
+            );
+        } else {
+            assert!(page.tests.is_empty(), "{page:#?}");
+        }
+    }
+}
