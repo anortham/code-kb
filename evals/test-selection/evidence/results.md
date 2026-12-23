@@ -1,5 +1,43 @@
 # Test selection on the locked projects
 
+## Verified Git overlap and SQLite statement reuse, 2026-12-23
+
+Both Windows builds used Julie 3.16.0. Each ran 120 warm calls across
+[round one](replays/confirmed-pair-1.jsonl), [round two](replays/confirmed-pair-2.jsonl)
+and [round three](replays/confirmed-pair-3.jsonl). All 288 live answers matched the CLI.
+
+| Build | Median, ms | 95th percentile, ms | Largest final working set, MiB |
+|---|---:|---:|---:|
+| Before, `bf476c0` | 131 | 193 | 18.58 |
+| After, `52802e4` | 108 | 160 | 18.45 |
+
+All eight project medians fell. The Go wrapper fell from 168 to 115 ms.
+The Python field fell from 179 to 156 ms and remained the slowest case.
+The 95th percentile fell 17%. Use the paired results because machine load varies.
+
+- Git can start a diff from a loose reference while it checks the revision.
+  It uses that diff only if Git confirms the exact commit. Other layouts keep the standard lookup.
+- In debug tests the reference query took 19 to 38 ms to prepare and under 1 ms to read.
+  The new build reuses compiled queries on the request connection. It keeps no open database between requests.
+- Internal impact reports skip unused sections and defer runner commands until selection.
+  MCP records query and reconciliation times for test selection.
+- An initial version computed evidence for rejected rows. Repeated C# checks left more sites unresolved.
+  The final version filters those rows in SQLite before computing evidence.
+
+The [locked replay](replays/holdout-confirmed.jsonl) retained all eight fault hits and eight passing hits.
+It had no wrong test identities or unrelated commands. Selection with fallback took 8.348 seconds.
+Full suites alone took 5.815 seconds on these small projects.
+The [development replay](replays/development-confirmed.jsonl) retained all 34 affected identities for both edit types.
+The [Go control](replays/color-confirmed.jsonl) and [Vitest checks](replays/vitest-confirmed.jsonl) passed.
+All 2,528 Windows workspace tests passed. The plugin suite passed 14 and skipped eight.
+
+The nine-project reference gate matched the baseline scores in every language and split.
+Four repeat checks per build on Newtonsoft.Json kept all eight proven sites for `ToString`.
+The unresolved count varied from 48 to 111 before and 54 to 110 after under the report time limit.
+
+The new binary SHA-256 was `b37c60d32e5d2c53c99f5bb430797e30b3fe52de9db1312be4bb61fb5d2afe9a`.
+Use the [same-release protocol](protocol.md) with the revisions above and a separate output directory.
+
 ## Selection and query time after the four fixes, 2026-12-23
 
 The [development replay](replays/development-after.jsonl) selected all 34 affected tests for faults
