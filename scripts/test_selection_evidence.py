@@ -44,3 +44,34 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_inventory({"exit": 2, "cases": [row]}, {"a": "failed"})
         check_inventory({"exit": 1, "cases": [row]}, {"a": "failed"})
+
+
+class HoldoutAuditTests(unittest.TestCase):
+    def setUp(self):
+        from selection_audit import audit
+        self.audit = audit
+        self.cases = {"sample": {"affected": ["a"], "controls": ["b"], "variants": {"fault": {}}}}
+        test = {"command": "run", "name": "test", "changes": [{"path": "src"}],
+                "evidence": [{"binding": "proven", "change_index": 0}]}
+        self.row = {
+            "probe": "sample", "edit": "fault", "files": ["src"], "hit": True,
+            "wrong": [], "warm_ms": [1] * 5,
+            "suite": [{"id": "a", "outcome": "failed"}, {"id": "b", "outcome": "passed"}],
+            "report": {"clean": False, "offset": 0, "limit": 3, "tests": [test]},
+            "membership": {"run": [{"id": "a", "method": "test", "outcome": "failed"}]},
+        }
+
+    def test_requires_exactly_one_result_per_locked_edit(self):
+        self.audit([self.row], self.cases)
+        for rows in ([], [self.row, self.row]):
+            with self.assertRaises(ValueError):
+                self.audit(rows, self.cases)
+
+    def test_rejects_wrong_membership_and_unproven_calls(self):
+        self.row["membership"]["run"][0]["id"] = "b"
+        with self.assertRaisesRegex(ValueError, "Wrong selected identity"):
+            self.audit([self.row], self.cases)
+        self.row["membership"]["run"][0]["id"] = "a"
+        self.row["report"]["tests"][0]["evidence"][0]["binding"] = "likely"
+        with self.assertRaisesRegex(ValueError, "No proof"):
+            self.audit([self.row], self.cases)

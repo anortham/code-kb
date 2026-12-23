@@ -7,7 +7,7 @@ Keep the [Julie 3.14 trial](../protocol.md) closed.
 ## Run the checks
 
 Use Git, Python with pytest, Go, Node and the pinned Julie 3.15.0 binary.
-On Windows, add `.exe` to the last argument.
+On Windows, add `.exe` to the binary path.
 
 ```sh
 cargo build --locked --release
@@ -62,3 +62,40 @@ Original sources and unrelated edits produced no commands.
 The separate unseen project set still needs a lock before any resolver change.
 Include real projects, expected runner identities, passing edits and unrelated controls for each mechanism.
 Do not use these development cases to decide whether to ship a change.
+
+## Locked comparison
+
+The [input lock](inputs.json) at `93d8d3f` fixes all source hashes, runner names and test identities.
+It covers eight projects and four edits per project. Keep it unchanged.
+Use Python 3.11.9 and Go 1.26.5 to supply the original library sources.
+Use Node 24.19.0 and pytest 9.1.1 for runner checks.
+The probe rejects a different source hash before it runs a command.
+
+Three cases use complete library source files from CPython and Go in small independent projects.
+The other five use new code. The projects use focused tests, not the original upstream suites.
+The two Go literal cases use the same source file. Count them as two edits of one implementation.
+This comparison measures specific call paths. It cannot predict repository-wide savings.
+
+Use a separate output file for each run. Keep the released extractor in `.tools`.
+Build the baseline from `a956c53`. Build the candidate from `96130f3`.
+For the third run, use the Windows debug build from the [research revision](julie-research.json).
+The command verifies the binary hash before use. A different build needs a separate evaluation.
+The released pin stays unchanged.
+
+```sh
+python -B scripts/selection_holdout.py --binary target/evidence-base.exe > target/base-timed.jsonl
+python -B scripts/selection_holdout.py --binary target/verified-code-kb.exe > target/verified-stock.jsonl
+python -B scripts/selection_holdout.py --binary target/verified-code-kb.exe --research-extractor ../julie-extractors/target/debug/julie-extract.exe > target/verified-research.jsonl
+python -B scripts/selection_audit.py target/base-timed.jsonl target/verified-stock.jsonl target/verified-research.jsonl
+```
+
+Each fault starts a live server. Compare the first answer and five warm answers with the CLI.
+Measure the 95th percentile over 40 warm calls. Record the Windows working set after calls one and six.
+Working set measures resident pages. Six calls cannot exclude a slow memory leak.
+
+For each fault, add the CLI query time and the measured time of the selected commands.
+If no exact command catches the fault, add the measured full suite time.
+Exclude validation calls and setup. This estimates fallback cost from the same run.
+The audit rejects duplicate records, changed discovery, missing proof, wrong identities and commands on unrelated edits.
+A candidate must retain every baseline fault hit and add at least one.
+Report timing separately from accuracy.
