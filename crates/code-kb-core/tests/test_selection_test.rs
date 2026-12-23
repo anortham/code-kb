@@ -725,3 +725,39 @@ fn go_inline_literal_requires_the_imported_owner() {
         "{page:#?}"
     );
 }
+
+#[test]
+fn go_wrapper_uses_the_imported_package_only() {
+    for (path, expected) in [("rates/charge.go", 1), ("other/charge.go", 0)] {
+        let (_temp, workspace, conn) = changed(
+            &[
+                ("go.mod", "module example.org/cart\n\ngo 1.22\n"),
+                (
+                    "rates/charge.go",
+                    "package rates\nfunc Charge() int { return 1 }\n",
+                ),
+                (
+                    "other/charge.go",
+                    "package other\nfunc Charge() int { return 1 }\n",
+                ),
+                (
+                    "cart.go",
+                    "package cart\nimport r \"example.org/cart/rates\"\nfunc Quote() int { return r.Charge() }\n",
+                ),
+                (
+                    "cart_test.go",
+                    "package cart\nimport \"testing\"\nfunc TestQuote(t *testing.T) { if Quote()!=1 { t.Fail() } }\n",
+                ),
+            ],
+            &[(
+                path,
+                &format!(
+                    "package {}\nfunc Charge() int {{ return 2 }}\n",
+                    path.split('/').next().unwrap()
+                ),
+            )],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        assert_eq!(page.tests.len(), expected, "{page:#?}");
+    }
+}

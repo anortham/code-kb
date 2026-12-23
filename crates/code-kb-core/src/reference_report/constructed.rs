@@ -87,7 +87,7 @@ impl Accounting<'_> {
             |s|s.exists(params![path,class,owner]))
     }
 
-    fn go_package_target(
+    pub(super) fn go_package_target(
         &self,
         row: &NameRow,
         alias: &str,

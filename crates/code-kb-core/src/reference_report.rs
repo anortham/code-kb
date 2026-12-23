@@ -3542,6 +3542,22 @@ impl<'a> Accounting<'a> {
                 false,
             )));
         }
+        if row.language == "go"
+            && target.language == "go"
+            && row.is_call()
+            && target.kind == "function"
+            && target.parent_symbol_id.is_none()
+            && spec.group.len() == 1
+            && row.namespace.is_empty()
+            && let Some(alias) = row.receiver.as_deref()
+            && self.go_package_target(row, alias, &target.name, &target.symbol_id)?
+        {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Proven,
+                "qualified path",
+                false,
+            )));
+        }
         if spec.group.len() == 1 && self.constructed_owner(row, target)? {
             return Ok(Some(Verdict::new(
                 SiteLabel::Proven,
