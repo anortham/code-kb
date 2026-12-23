@@ -678,7 +678,11 @@ fn render_symbol_skeleton(
 
     let children = children_map.get(&Some(sym.symbol_id.clone()));
 
-    let spans_multiple_lines = sym.end_line > sym.start_line;
+    let expands_as_block = if sym.language == "csharp" && sym.kind == "namespace" {
+        sym.body_start_line.is_some()
+    } else {
+        sym.end_line > sym.start_line
+    };
     let css_rule_has_custom_property = sym.language == "css"
         && sym.kind == "property"
         && children.is_some_and(|list| {
@@ -692,7 +696,7 @@ fn render_symbol_skeleton(
             list.iter()
                 .any(|child| is_skeleton_row_shown(child, Some(sym)))
         })
-        && (spans_multiple_lines || sym.kind == "enum" || css_rule_has_custom_property)
+        && (expands_as_block || sym.kind == "enum" || css_rule_has_custom_property)
     {
         let raw_sig = sym.signature.as_deref().unwrap_or(&sym.name);
         let sig = container_signature(raw_sig, sym);
