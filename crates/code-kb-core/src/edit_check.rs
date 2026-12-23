@@ -81,6 +81,8 @@ pub(crate) struct Removal {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct SelectionDiff {
+    pub(crate) old: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) revision: String,
     pub(crate) touched: BTreeMap<String, Vec<(usize, usize)>>,
     pub(crate) added: BTreeMap<String, Vec<(usize, usize)>>,
     pub(crate) removals: Vec<Removal>,
@@ -151,6 +153,8 @@ pub(crate) fn selection_diff(root: &Path) -> Result<SelectionDiff, EditCheckErro
         }
     };
     diff.incomplete |= spans.incomplete;
+    diff.old = spans.old.into_iter().collect();
+    diff.revision = base.clone();
     for (path, ranges) in spans.touched {
         if let Some(existing) = diff.touched.get_mut(&path) {
             existing.extend(ranges);
@@ -1137,6 +1141,30 @@ fn refresh_files(
             }
         }
     }
+}
+
+pub(crate) fn with_previous_file<T>(
+    workspace: &Workspace,
+    revision: &str,
+    path: &str,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<Option<T>, EditCheckError> {
+    let git = Git::open(&workspace.root)?;
+    let base = Base {
+        diff_base: revision.into(),
+        commit: Some(revision.into()),
+        rev: short(revision),
+        source: BaseSource::Head,
+    };
+    let file = ChangedFile {
+        path: path.into(),
+        base_path: Some(path.into()),
+        untracked: false,
+    };
+    let Some(index) = BaseIndex::build(&git, workspace, &base, &[file])? else {
+        return Ok(None);
+    };
+    Ok(Some(read(&index.conn).map_err(QueryError::from)?))
 }
 
 /// The index of the changed files as they were at the base revision. It lives in a folder under

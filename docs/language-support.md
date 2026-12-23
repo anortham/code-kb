@@ -530,3 +530,7 @@ Python field calls can use one same-file base, a class field with a declared
 type and a factory with the same return type and a matching construction.
 The caller must construct the imported root. Multiple bases, custom initializers,
 field overrides and more complex factory bodies get no new proof.
+
+For a Python attribute removal or rename, the selector checks the previous
+declaration and the same getter read in both revisions. It follows a direct
+`self` read on a top-level class. Writes and unused additions give no proof.

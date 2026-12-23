@@ -629,6 +629,18 @@ pub fn select_diff_tests(
     let places = res.likely_tests.iter().map(|t| (t.path.clone(), t.line));
     let mut tests = resolve_locations(workspace, conn, places, &mut map.limits)?;
     let mut budget = Budget::new();
+    for (path, ranges) in diff
+        .old
+        .iter()
+        .filter(|(p, _)| p.ends_with(".py") && valid.contains(*p))
+    {
+        if budget.expired() {
+            map.limits
+                .insert("Earlier Python values could not all be checked.".into());
+            break;
+        }
+        map.previous_values(workspace, conn, &diff.revision, path, ranges, &mut budget)?;
+    }
     if !tests.is_empty()
         && let Err(_err) = map.callers(workspace, conn, depth, &mut budget)
     {

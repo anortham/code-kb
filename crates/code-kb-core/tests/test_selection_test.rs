@@ -783,3 +783,27 @@ fn python_field_requires_matching_factory_and_no_override() {
         assert_eq!(page.tests.len(), expected, "{page:#?}");
     }
 }
+
+#[test]
+fn removed_python_value_requires_a_getter_read_on_the_old_owner() {
+    for (replacement, expected) in [
+        ("    cost = 3\n", 1),
+        ("", 1),
+        ("    amount = 2\n    cost = 3\n", 0),
+    ] {
+        let src = "class Bill:\n    amount = 2\n    @property\n    def total(self):\n        return self.amount\n";
+        let (_temp, workspace, conn) = changed(
+            &[
+                ("bill.py", src),
+                (
+                    "test_bill.py",
+                    "from bill import Bill\ndef test_total():\n    bill = Bill()\n    assert bill.total\n",
+                ),
+                ("pytest.ini", "[pytest]\n"),
+            ],
+            &[("bill.py", &src.replace("    amount = 2\n", replacement))],
+        );
+        let page = select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+        assert_eq!(page.tests.len(), expected, "{page:#?}");
+    }
+}

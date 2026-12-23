@@ -449,3 +449,92 @@ fn in_scope(
     )?;
     Ok(imported)
 }
+
+impl EvidenceMap {
+    pub(super) fn previous_values(
+        &mut self,
+        ws: &Workspace,
+        conn: &Connection,
+        revision: &str,
+        path: &str,
+        ranges: &[(usize, usize)],
+        budget: &mut Budget,
+    ) -> Result<(), QueryError> {
+        if !conn
+            .prepare("SELECT 1 FROM symbols WHERE path=?1 AND kind='property'")?
+            .exists([path])?
+        {
+            return Ok(());
+        }
+        if budget.take().is_none() {
+            self.limits.insert(EXTRA_CUT.into());
+            return Ok(());
+        }
+        let readers = crate::edit_check::with_previous_file(ws, revision, path, |old| {
+            let mut stmt=old.prepare("SELECT c.name,v.name,g.name,v.start_line FROM symbols v
+                JOIN symbols c ON c.symbol_id=v.parent_symbol_id AND c.kind='class' AND c.parent_symbol_id IS NULL
+                JOIN symbols g ON g.parent_symbol_id=c.symbol_id AND g.kind='property'
+                JOIN identifiers i ON i.path=v.path AND i.containing_symbol_id=g.symbol_id AND i.name=v.name
+                WHERE v.path=?1 AND v.kind='variable' AND i.kind='member_access'
+                AND json_extract(i.metadata_json,'$.receiver')='self' AND json_extract(i.metadata_json,'$.access')='read'
+                AND (SELECT count(*) FROM symbols WHERE path=v.path AND name=c.name AND kind='class')=1
+                LIMIT 201")?;
+            stmt.query_map([path], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? as usize,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+        });
+        let Ok(Some(readers)) = readers else {
+            self.limits
+                .insert("Earlier Python attributes could not be checked.".into());
+            return Ok(());
+        };
+        if readers.len() > MAX_RESULT_LIMIT {
+            self.limits.insert(EXTRA_CUT.into());
+            return Ok(());
+        }
+        let mut find=conn.prepare("SELECT g.symbol_id FROM symbols c JOIN symbols g ON g.parent_symbol_id=c.symbol_id
+           JOIN identifiers i ON i.path=c.path AND i.containing_symbol_id=g.symbol_id AND i.name=?3
+           WHERE c.path=?1 AND c.kind='class' AND c.name=?2 AND c.parent_symbol_id IS NULL
+           AND g.name=?4 AND g.kind='property' AND i.kind='member_access'
+           AND json_extract(i.metadata_json,'$.receiver')='self' AND json_extract(i.metadata_json,'$.access')='read'
+           AND NOT EXISTS(SELECT 1 FROM symbols WHERE parent_symbol_id=c.symbol_id AND name=?3)
+           AND (SELECT count(*) FROM symbols WHERE path=c.path AND name=c.name AND kind='class')=1 LIMIT 2")?;
+        for (owner, field, getter, line) in readers {
+            if !ranges.iter().any(|&(a, b)| a <= line && line <= b) {
+                continue;
+            }
+            let ids = find
+                .query_map(params![path, owner, field, getter], |r| {
+                    r.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            if self.pending.len() >= MAX_RESULT_LIMIT || budget.expired() {
+                self.limits.insert(EXTRA_CUT.into());
+                break;
+            }
+            if let [id] = ids.as_slice() {
+                self.pending.push_back((
+                    id.clone(),
+                    vec![Link {
+                        change: Change {
+                            path: path.into(),
+                            line,
+                            side: "head",
+                        },
+                        subject: field,
+                        relation: "caller",
+                        binding: Binding::Proven,
+                        hops: 1,
+                    }],
+                ));
+            }
+        }
+        Ok(())
+    }
+}

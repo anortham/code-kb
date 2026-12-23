@@ -35,6 +35,7 @@ pub(super) struct DeletionHunk {
 pub(super) struct SelectionHunks {
     pub touched: Hunks,
     pub added: Hunks,
+    pub old: Hunks,
     pub deletions: Vec<DeletionHunk>,
     pub paths_with_hunks: HashSet<String>,
     pub incomplete: bool,
@@ -424,6 +425,13 @@ fn parse_selection_hunks(patch: &str) -> SelectionHunks {
                 continue;
             };
             spans.paths_with_hunks.insert(path.clone());
+            if old_count > 0
+                && !new_path_is_deleted
+                && old_path.as_ref() == Some(&path)
+                && let Some(range) = side_range(old_start, old_count)
+            {
+                spans.old.entry(path.clone()).or_default().push(range);
+            }
             if !new_path_is_deleted {
                 if new_count > 0 {
                     if let Some(range) = side_range(new_start, new_count) {
