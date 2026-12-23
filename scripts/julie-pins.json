@@ -1,31 +1,31 @@
 {
-  "version": "3.14.0",
+  "version": "3.15.0",
   "binary": "julie-extract",
   "urlTemplate": "https://github.com/anortham/julie-extractors/releases/download/v{VER}/{asset}",
   "assets": {
     "aarch64-apple-darwin": {
       "name": "julie-extract-v{VER}-aarch64-apple-darwin.tar.gz",
-      "sha256": "e1191ec3703eaa9ff834def1baa68a2ac00b904f390865da46dda59a2fb9dd82"
+      "sha256": "fb253cabdcd712ffdacdea7ff6cbee160e3014c9a9c1494a3064f57ac908bc5b"
     },
     "x86_64-apple-darwin": {
       "name": "julie-extract-v{VER}-x86_64-apple-darwin.tar.gz",
-      "sha256": "fc85610f3ab36796ccdf26715a1e62817ee6f9941d0384426f6e46f1ed37dfc9"
+      "sha256": "bffae672b76823d5e4ba54f70fad0d92d3737d56530a186e0cf8c36d66c7a911"
     },
     "x86_64-unknown-linux-gnu": {
       "name": "julie-extract-v{VER}-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "fbda7061fa587abb2ca256745f64154809316e572231bcb0357eb449668af2e4"
+      "sha256": "5b5f454060e5211c4be571dcde139743672f59bce7a2889eadb4e05b43000a1b"
     },
     "aarch64-unknown-linux-gnu": {
       "name": "julie-extract-v{VER}-aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "a5335ab2237fd42b469ee644d4d6fa6c0dc8dc41a304ee076b27952c44e8ea7a"
+      "sha256": "96980b7be5321a7b263cbf2eb73880437034e227e588278ab3bac897b3bd5560"
     },
     "x86_64-pc-windows-msvc": {
       "name": "julie-extract-v{VER}-x86_64-pc-windows-msvc.zip",
-      "sha256": "e5c670745214c0a4e98d9f1be5c9b229753d85f6082a718017200ef1a9ba4dbc"
+      "sha256": "ff702145635d05e3a140bcfaa34947ae41cd2ed7f575ffa421850f611049efa1"
     },
     "aarch64-pc-windows-msvc": {
       "name": "julie-extract-v{VER}-aarch64-pc-windows-msvc.zip",
-      "sha256": "db6d6ab002f1aa28e153443685a60de3e7be464c5a66309ba60f16b02e845eb6"
+      "sha256": "5fc7fca1a786a147696e7a1a83b7e2af7bef24628827d1276c13f53d62e5ffd7"
     }
   }
 }
