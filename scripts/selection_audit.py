@@ -73,11 +73,55 @@ def summarize(records):
     }
 
 
+def paired_summary(replays, cases):
+    arms = ("base", "stock", "research")
+    expected = {(arm, name) for arm in arms for name in cases}
+    timings = {arm: [] for arm in arms}
+    memory = {arm: [] for arm in arms}
+    for replay in replays:
+        seen = set()
+        for row in replay:
+            arm = row["arm"]
+            key = (arm, row["probe"])
+            if key not in expected or key in seen:
+                raise ValueError(f"Unexpected repeated or unknown pair {key}")
+            seen.add(key)
+            warm, rss = row["warm_ms"], row["rss"]
+            if len(warm) != 5 or len(rss) not in (0, 2):
+                raise ValueError(f"Incomplete live measurements for {key}")
+            if any(not math.isfinite(value) or value <= 0 for value in warm + rss):
+                raise ValueError(f"Invalid live measurement for {key}")
+            timings[arm].extend(warm)
+            if rss:
+                memory[arm].append(rss)
+        if seen != expected:
+            raise ValueError(f"Missing live pairs {expected - seen}")
+    result = {}
+    for arm, calls in timings.items():
+        readings = memory[arm]
+        if not calls or (readings and len(readings) * 5 != len(calls)):
+            raise ValueError(f"Inconsistent sample count for {arm}")
+        result[arm] = {
+            "calls": len(calls),
+            "median_ms": round(statistics.median(calls)),
+            "p95_ms": round(sorted(calls)[math.ceil(0.95 * len(calls)) - 1]),
+            "peak_final_mib": round(max(r[-1] for r in readings) / 2**20, 2) if readings else None,
+            "median_growth_mib": round(statistics.median(b - a for a, b in readings) / 2**20, 2)
+            if readings else None,
+        }
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pairs", action="store_true", help="Combine complete live replays")
     parser.add_argument("reports", nargs="+", type=Path)
     args = parser.parse_args()
     cases = json.loads(LOCK.read_text())
+    if args.pairs:
+        replays = [map(json.loads, path.read_text().splitlines()) for path in args.reports]
+        print(json.dumps(paired_summary(replays, cases), indent=2))
+        raise SystemExit(0)
     baseline = None
     for report in args.reports:
         result = summarize(audit(map(json.loads, report.read_text().splitlines()), cases))

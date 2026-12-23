@@ -1,9 +1,21 @@
 import unittest
 
+from selection_audit import paired_summary
 from selection_evidence import check_inventory, probes, project_files, runner_command
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_live_replay_requires_every_arm_once_per_project_and_checks_each_run(self):
+        rows = [dict(arm=arm, probe="sample", warm_ms=[1, 2, 3, 4, 5], rss=[])
+                for arm in ("base", "stock", "research")]
+        result = paired_summary([rows, rows], ["sample"])
+        self.assertEqual(result["research"]["calls"], 10)
+        self.assertEqual(result["research"]["p95_ms"], 5)
+        for invalid in [rows[:-1], rows + rows[:1], rows[:2] + [dict(rows[2], warm_ms=[1])],
+                        rows[:2] + [dict(rows[2], warm_ms=[float("nan")] * 5)]]:
+            with self.assertRaises(ValueError):
+                paired_summary([rows, invalid], ["sample"])
+
     def test_pairs_change_one_input(self):
         base = project_files(False, False)
         for stub, rival in [(True, False), (False, True)]:

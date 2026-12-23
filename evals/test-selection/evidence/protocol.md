@@ -125,3 +125,11 @@ It also checks clean and unrelated edits. These projects do not contribute to th
 ```sh
 python -B scripts/selection_vitest.py target/release/code-kb.exe ../julie-extractors/target/debug/julie-extract.exe target/runner
 ```
+
+For three rounds, run the paired command twice more with file names
+`recheck-pairs2.jsonl` and `recheck-pairs3.jsonl`.
+Keep all three rounds. Use the following command to check and combine them.
+
+```sh
+python -B scripts/selection_audit.py --pairs target/recheck-pairs.jsonl target/recheck-pairs2.jsonl target/recheck-pairs3.jsonl
+```
