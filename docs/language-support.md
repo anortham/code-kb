@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.14.0 with 42 language IDs.
+3.16.0 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -83,6 +83,37 @@ The operation codes describe fixture assertions:
 - Erlang's exported function name occurs in both the export attribute and declaration. Its refresh changes both declaration-bearing occurrences while leaving the caller's old call in place so edit-check evidence remains meaningful.
 - `gosum` is an intentional no-symbol fixture. Its checksum is changed and rescanned; no symbol, body, or caller is expected.
 
+## Experimental test selection for a diff
+
+`blast-radius --tests-only` and `blast_radius(tests_only=true)` share the
+ordinary impact walk across all 42 languages in the Julie 3.14.0 inventory.
+The selector ranks direct uses, then callers and fixtures, then declaring types
+and setup calls, then edits to tests. It spreads equivalent choices across
+changes. A whole-file match or an untyped receiver can leave a location
+without a command. The [runner rules](reach-sections.md) still apply.
+A count of zero describes the evidence available in this index.
+
+Additional lookups share a limit of five targets and three seconds.
+Current indexed spans can supply missing functions and members. A verified
+deletion can identify a surviving body or a declaration immediately after
+removed annotations. A deleted declaration, a rename without changed lines,
+stale files and ambiguous bindings can leave a gap. Each answer retains
+at most 200 test identities. It lists cuts and broader commands separately.
+
+- Python fixture parameters are scoped to their defining file or the subtree
+  of a `conftest.py`. A potential override leaves the match unresolved.
+- C# metadata enumeration and generic component renders can suggest a use
+  of the declaring type when the namespace and owner agree. A matching
+  Razor code-behind file may share a component name. An unbound Razor
+  namespace, dynamic dispatch and the behavior of a rendered member remain gaps.
+- Flask registration facts and C# mapping calls identify setup. No selection
+  proves coverage of a specific HTTP method, route or application.
+- Other languages use the common symbol and reference evidence where present.
+  Configuration, markup and data edits without callable links can be unsupported.
+  Runner support and actual execution coverage differ. See the
+  [selection fixtures](../crates/code-kb-core/tests/test_selection_test.rs)
+  and [CLI and MCP fixtures](../crates/code-kb-cli/tests/test_selection_test.rs).
+
 ## How test suggestions are ordered
 
 The same ordering applies across languages. File impact puts direct uses before
@@ -122,6 +153,22 @@ re-exports, dynamically loaded modules and aliases can be missed. It uses up
 to 500 ms of the time remaining after the file's direct reports. It checks up
 to 12 constructors, 256 construction sites per owner and 24 module objects.
 An early stop sets `module_tests_incomplete` and warns in the text answer.
+
+## Julie 3.16 test selection facts
+
+[Julie 3.16.0](https://github.com/anortham/julie-extractors/releases/tag/v3.16.0)
+keeps schema 9 and extraction contract 4. It adds facts for Python allocation,
+literal dispatch keys in JavaScript, JSX, TypeScript and TSX, and CommonJS imports in TypeScript and TSX.
+The first query refreshes an older index.
+
+## Julie 3.15 grammar and scan updates
+
+[Julie 3.15.0](https://github.com/anortham/julie-extractors/releases/tag/v3.15.0)
+keeps schema 9 and extraction contract 4. It updates the C#, Razor and QML
+grammars and speeds up fresh and incremental scans. The first query with
+the new extractor refreshes an older index through the version guard.
+C# file-scoped namespaces now span the rest of the file. Skeletons use the
+namespace body span to distinguish braced blocks from semicolon declarations.
 
 ## Julie 3.14 schema v9
 
@@ -470,3 +517,47 @@ A Go composite-literal result call such as `(&Handler{}).Handle()` can also lack
 The final Linux gate at `5f998c4` passes all 42 language IDs and 1,889 workspace tests. Receiver/impact regression fixtures include plain→typed→plain transitions across graph depths. Shape probes preserve legacy qualified/import matching; malformed or uncertain facts retain full proof. Related-type owner queries reuse one local statement within the bounded context operation. The pilot report records query costs separately from the original agent outcomes and records Windows verification.
 
 The Windows NTFS gate at `f355247` also passes all 42 language IDs and 1,865 Rust tests. Platform counts and declared plugin skips are retained in the verification record. These fixture results establish tested cases, not complete grammar or agent-task performance for every language.
+
+### Test selection evidence on Julie 3.16
+
+The 42-language inventory includes Python as the only consumer of sibling
+`.pyi` declarations. For a top-level function, a directly imported runtime
+definition can account for its matching stub. A package alias also needs a
+single wildcard re-export and a literal `__all__` that includes the function.
+A same-name function in a sibling module does not override that package export.
+A second export, a write to the list or an ambiguous binding prevents this proof. Nested declarations,
+nonstandard import roots and stub-only modules have no new proof.
+
+For inline calls, the report checks Python calls on directly imported classes
+and Go composite literals with an indexed owner. A qualified Go literal needs
+a unique import in the same module. Nested expressions, indirect factories
+and equivalent constructs in other languages have no new coverage.
+A local Go value can use a qualified composite literal when its type fact matches the import.
+An indexed write to a Python or Go local before the call can make the receiver uncertain.
+Julie 3.16.0 marks a Python `__new__` that returns the same allocated local on every return.
+It accepts a direct allocation through `object` or `super`. This is a source check.
+It cannot predict a runtime replacement of a base allocator or a metaclass.
+Go package functions use the same module and import checks as qualified literals. Calls across module boundaries get no new proof.
+
+Python field calls can use one same-file base, a class field with a declared
+type and a factory with the same return type and a matching construction.
+The caller must construct the imported root. Multiple bases, custom initializers,
+field overrides and more complex factory bodies get no new proof.
+
+For a Python attribute change, removal or rename, the selector checks the previous
+declaration and the same getter read in both revisions. It follows a direct
+`self` read on a top-level class. Writes and unused additions give no proof.
+
+For JavaScript, JSX, TypeScript and TSX the research extractor records a
+direct table lookup by parameter and simple literal arguments. The selector
+compares a changed property with its previous value. It needs a proven
+dispatch call and the matching argument. Julie 3.15 releases lack these facts.
+Julie 3.16.0 checks top-level constant objects with unique plain keys.
+It compares identifier and function values, including arrow functions.
+The table must fit in 16 KiB and have at most 200 entries.
+TypeScript and TSX recognize direct destructured imports from a literal CommonJS module.
+For JavaScript and TypeScript, an indexed import of `test` from `node:test` can supply the focused runner.
+The nearest package must be valid and have no conflicting runner or test script.
+A plain Node command cannot run JSX or TSX tests. Use a configured runner that supports them.
+Dynamic keys, indirect tables and equivalent constructs in other languages
+have no new proof. Runner configuration remains a separate requirement.

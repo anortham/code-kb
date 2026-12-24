@@ -740,6 +740,14 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   A JavaScript call that julie stores only as an identifier (`res.send()`) is a caller step when its receiver
   names the object the target is assigned on (`res.send = function`), or is `this` in a function assigned on
   that object, and no other definition is assigned on an object of that name.
+  The experimental `tests_only=true` view (CLI `blast-radius --tests-only`) accepts a diff
+  only. It ranks specific commands and commandless tests independently, three per page
+  by default. Keep the same read snapshot for discovery, evidence and command resolution.
+  Preserve the ordinary impact pool and its 200-row limit. Share five supplemental targets
+  and three seconds across all extra lookups. Keep earlier results and disclose cuts.
+  Attach only verified changed lines or HEAD deletion spans. Whole-file reach cannot
+  identify an edited member. An owner, fixture or factory link describes only that use.
+  Keep broader runner advice separate. The tool never executes a proposed command.
   Auto-discovers uncommitted git changes when no target is passed and walks from the innermost symbol
   that holds each changed line, or from every symbol of the file when a hunk touches no function, method,
   or type (a changed import or module-level constant); outside a git repository that
@@ -859,7 +867,7 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   content-aware workspace scan that only re-extracts changed files.
 
 ### 7. Pinned Extractor & Bundled Distribution
-- `code-kb` pins the exact extractor version in `scripts/julie-pins.json` (currently `3.14.0`).
+- `code-kb` pins the exact extractor version in `scripts/julie-pins.json` (currently `3.16.0`).
 - Build guard: `crates/code-kb-cli/build.rs` verifies that `julie-extract` is restored and matches the pinned version. A missing or mismatched extractor fails the build immediately (bypassable for offline packaging via `CODE_KB_ALLOW_MISSING_JULIE_EXTRACT=1`).
 - Single-download distribution: Release archives ship `code-kb` and matching `julie-extract` pre-packaged side-by-side. Users download one archive and receive both binaries ready to execute.
 - Runtime discovery: `code-kb` checks `JULIE_EXTRACT_BIN`, next to its own executable (`current_exe().parent()`), `.tools/julie-extract` in that directory or any directory above it, the same two places for the file a symlinked executable points to (`~/.code-kb/bin/code-kb` → `target/release/code-kb`), and `PATH`. The current directory is never searched, so another repository's vendored extractor is never run. The first candidate whose version matches the pin wins; otherwise the first candidate found is used with a warning.

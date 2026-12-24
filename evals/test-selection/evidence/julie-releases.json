@@ -1,0 +1,10 @@
+{
+  "3.15.0": {
+    "windows_x64_sha256": "c670d045732fa03ecbfac16859ff0668842003e62564f13587b21defad6c64e3",
+    "archive_sha256": "ff702145635d05e3a140bcfaa34947ae41cd2ed7f575ffa421850f611049efa1"
+  },
+  "3.16.0": {
+    "windows_x64_sha256": "bb7ec9bd4acb119003c6b7605f010975ac55a62d469819382a71e4de024758e7",
+    "archive_sha256": "9edca0ca75182af027bde25ae7ef1f6c15ab8860b5829f5a6da4c712d5896211"
+  }
+}

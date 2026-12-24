@@ -1,0 +1,280 @@
+{
+  "attribute": {
+    "affected": [
+      ".::test_invoice.py::test_amount"
+    ],
+    "controls": [],
+    "runner": "pytest",
+    "variants": {
+      "base": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "invoice.py": "8ccf370963afcda3200a9fcc28d6bc99467c5a6ad4dbb4450fe613abd69be8b2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "5f8183d85b00dcff82f1c81fb77769aa78989ebdcc7e74d899414a331ef5286d"
+      },
+      "fault": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "invoice.py": "baceab083b705872a4bd93c5cfeb8064fda6c4622b0d4a923802f8f69e7f07b5",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "5f8183d85b00dcff82f1c81fb77769aa78989ebdcc7e74d899414a331ef5286d"
+      },
+      "unrelated": {
+        "fees.py": "9a7617d23b65baabc2a2cbdefecec292bcc75f0cc8e40de345a154a3da4bdd2a",
+        "invoice.py": "8ccf370963afcda3200a9fcc28d6bc99467c5a6ad4dbb4450fe613abd69be8b2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "5f8183d85b00dcff82f1c81fb77769aa78989ebdcc7e74d899414a331ef5286d"
+      },
+      "valid": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "invoice.py": "f6aae6bbe3d2adf5bb635ace05ab09dfcb7f4e15707ef102a95c00618d6b61c8",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "5f8183d85b00dcff82f1c81fb77769aa78989ebdcc7e74d899414a331ef5286d"
+      }
+    }
+  },
+  "dispatch": {
+    "affected": [
+      ".::codec.test.js::test::hex"
+    ],
+    "controls": [
+      ".::codec.test.js::test::text"
+    ],
+    "runner": "node",
+    "variants": {
+      "base": {
+        "codec.js": "c962aaf6dc33f1c09db1ea81be698dfaf1bc2a9463ae83d29ea1c44d6d161f5f",
+        "codec.test.js": "d3a6db5e86b0cf8eb65aee59272e163a9c7c42b09de94738d5bd9984ba36fb99",
+        "fees.js": "09ccd6429fc9e9c64cd2744cd6e9c234d729485bc605c9a181f8ad09384e8300",
+        "package.json": "d5600ceb7d4954434aaa77158c752ecb4521528364e8528654b881c78e309ab2"
+      },
+      "fault": {
+        "codec.js": "11eb7d059a09b51e9deccaca32811b96f225426e46a325a031b6b223aa43d27b",
+        "codec.test.js": "d3a6db5e86b0cf8eb65aee59272e163a9c7c42b09de94738d5bd9984ba36fb99",
+        "fees.js": "09ccd6429fc9e9c64cd2744cd6e9c234d729485bc605c9a181f8ad09384e8300",
+        "package.json": "d5600ceb7d4954434aaa77158c752ecb4521528364e8528654b881c78e309ab2"
+      },
+      "unrelated": {
+        "codec.js": "c962aaf6dc33f1c09db1ea81be698dfaf1bc2a9463ae83d29ea1c44d6d161f5f",
+        "codec.test.js": "d3a6db5e86b0cf8eb65aee59272e163a9c7c42b09de94738d5bd9984ba36fb99",
+        "fees.js": "b5efbe46479437801b10941ee963721383bdb32e8728d68729911e0733eebfaf",
+        "package.json": "d5600ceb7d4954434aaa77158c752ecb4521528364e8528654b881c78e309ab2"
+      },
+      "valid": {
+        "codec.js": "96b9709644fd2be4f18c329d4a8bbde377248a5a5b378ebdf421ca846b7491a4",
+        "codec.test.js": "d3a6db5e86b0cf8eb65aee59272e163a9c7c42b09de94738d5bd9984ba36fb99",
+        "fees.js": "09ccd6429fc9e9c64cd2744cd6e9c234d729485bc605c9a181f8ad09384e8300",
+        "package.json": "d5600ceb7d4954434aaa77158c752ecb4521528364e8528654b881c78e309ab2"
+      }
+    }
+  },
+  "field": {
+    "affected": [
+      ".::test_invoice.py::test_amount"
+    ],
+    "controls": [],
+    "runner": "pytest",
+    "variants": {
+      "base": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "office.py": "f4d80ef3632bfbe66c2486a35902b709b80c5ef978f2f317087afa5864e3df6d",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "c1efc38bdd5d96ff6076cf6d8cf99cb32cba0548b921f0a7ef37e18e7e92eef8"
+      },
+      "fault": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "office.py": "137eada2bc0f2c951191659f1aaddc7a7263bfc82a84f1b6eb0f55a14426b96c",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "c1efc38bdd5d96ff6076cf6d8cf99cb32cba0548b921f0a7ef37e18e7e92eef8"
+      },
+      "unrelated": {
+        "fees.py": "9a7617d23b65baabc2a2cbdefecec292bcc75f0cc8e40de345a154a3da4bdd2a",
+        "office.py": "f4d80ef3632bfbe66c2486a35902b709b80c5ef978f2f317087afa5864e3df6d",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "c1efc38bdd5d96ff6076cf6d8cf99cb32cba0548b921f0a7ef37e18e7e92eef8"
+      },
+      "valid": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "office.py": "47c2c7957781a865f2f9122f50b8fc1da3d43d0b405ba0df9aa5be0ca4776528",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "c1efc38bdd5d96ff6076cf6d8cf99cb32cba0548b921f0a7ef37e18e7e92eef8"
+      }
+    }
+  },
+  "fraction": {
+    "affected": [
+      ".::test_invoice.py::test_amount"
+    ],
+    "controls": [],
+    "runner": "pytest",
+    "variants": {
+      "base": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "ratio.py": "d52a647a86a32e1905d38fe7a19cf200291f598dc4ed51273ac27f38723fb559",
+        "test_invoice.py": "0828a4cfa5469bfec424fc8aa4d50da6ee0c754fe19ad68fb9b83e8ef40ff709"
+      },
+      "fault": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "ratio.py": "383449042b52f4776c53292ea9e287b792b8fb87a5c561702e7b87bb672f004d",
+        "test_invoice.py": "0828a4cfa5469bfec424fc8aa4d50da6ee0c754fe19ad68fb9b83e8ef40ff709"
+      },
+      "unrelated": {
+        "fees.py": "9a7617d23b65baabc2a2cbdefecec292bcc75f0cc8e40de345a154a3da4bdd2a",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "ratio.py": "d52a647a86a32e1905d38fe7a19cf200291f598dc4ed51273ac27f38723fb559",
+        "test_invoice.py": "0828a4cfa5469bfec424fc8aa4d50da6ee0c754fe19ad68fb9b83e8ef40ff709"
+      },
+      "valid": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "ratio.py": "c6d60a6545720cc847a5300e3b87ab0065e4558f43d229d8b987183ba523f39b",
+        "test_invoice.py": "0828a4cfa5469bfec424fc8aa4d50da6ee0c754fe19ad68fb9b83e8ef40ff709"
+      }
+    }
+  },
+  "point": {
+    "affected": [
+      ".::.::TestGrid"
+    ],
+    "controls": [],
+    "runner": "go",
+    "variants": {
+      "base": {
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "geom.go": "7cc4be83e978cc172e0ebb9713a6afd77ccf3ceb82d9cbc6f79082e698884ec2",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "3430b906e242e9ea2dbdf2e1b9bd8fbf380a40476c4d45963ac724dbdf9f7579"
+      },
+      "fault": {
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "geom.go": "d688c04f1ef5209856a74c325c1cbab70183a6743e091540b061e8eaa906a2a1",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "3430b906e242e9ea2dbdf2e1b9bd8fbf380a40476c4d45963ac724dbdf9f7579"
+      },
+      "unrelated": {
+        "fees.go": "e9730aac8a95552573ff151bfd51084da3c43973a534b535a1776409f9c8664e",
+        "geom.go": "7cc4be83e978cc172e0ebb9713a6afd77ccf3ceb82d9cbc6f79082e698884ec2",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "3430b906e242e9ea2dbdf2e1b9bd8fbf380a40476c4d45963ac724dbdf9f7579"
+      },
+      "valid": {
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "geom.go": "ac7e11bee5c1df9a91b38abde98495a45446c8e6b2fe7aa63143e7be7043ffa9",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "3430b906e242e9ea2dbdf2e1b9bd8fbf380a40476c4d45963ac724dbdf9f7579"
+      }
+    }
+  },
+  "qualified": {
+    "affected": [
+      ".::.::TestGrid"
+    ],
+    "controls": [],
+    "runner": "go",
+    "variants": {
+      "base": {
+        "axis/geom.go": "7cc4be83e978cc172e0ebb9713a6afd77ccf3ceb82d9cbc6f79082e698884ec2",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "630acae1a69a300cb86c02151c38d4cd3272614285e127bcbf9d4a3f6d8fb712"
+      },
+      "fault": {
+        "axis/geom.go": "774cda85f4434652ab45d41c107251c7cbb45159379864c39d8ccbc58293468e",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "630acae1a69a300cb86c02151c38d4cd3272614285e127bcbf9d4a3f6d8fb712"
+      },
+      "unrelated": {
+        "axis/geom.go": "7cc4be83e978cc172e0ebb9713a6afd77ccf3ceb82d9cbc6f79082e698884ec2",
+        "fees.go": "e9730aac8a95552573ff151bfd51084da3c43973a534b535a1776409f9c8664e",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "630acae1a69a300cb86c02151c38d4cd3272614285e127bcbf9d4a3f6d8fb712"
+      },
+      "valid": {
+        "axis/geom.go": "6c6d62f43f30022e1028e01ee43a7feee61181ae394c86367f145f6bd59c1aa7",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "630acae1a69a300cb86c02151c38d4cd3272614285e127bcbf9d4a3f6d8fb712"
+      }
+    }
+  },
+  "stub": {
+    "affected": [
+      ".::test_invoice.py::test_amount"
+    ],
+    "controls": [],
+    "runner": "pytest",
+    "variants": {
+      "base": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "ledger/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ledger/units.py": "17342cc044f2722dce36371ec4d89a4fb4b85a027f7459d9841b265aaf8d0cc9",
+        "ledger/units.pyi": "548c1064c9ecbe52c150f04ec970cb7ab06530f08a3079c32dd6e6ca3f2dfec2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "be0420034a4265b9ba79f5456b51c9e79e2033b4aceebf2f9ada930d3fce7709"
+      },
+      "fault": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "ledger/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ledger/units.py": "06f432bf7cc1e24e220c0f36a6fac12860168d41e6ec5bac3e4c4d0dbd7539ee",
+        "ledger/units.pyi": "548c1064c9ecbe52c150f04ec970cb7ab06530f08a3079c32dd6e6ca3f2dfec2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "be0420034a4265b9ba79f5456b51c9e79e2033b4aceebf2f9ada930d3fce7709"
+      },
+      "unrelated": {
+        "fees.py": "9a7617d23b65baabc2a2cbdefecec292bcc75f0cc8e40de345a154a3da4bdd2a",
+        "ledger/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ledger/units.py": "17342cc044f2722dce36371ec4d89a4fb4b85a027f7459d9841b265aaf8d0cc9",
+        "ledger/units.pyi": "548c1064c9ecbe52c150f04ec970cb7ab06530f08a3079c32dd6e6ca3f2dfec2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "be0420034a4265b9ba79f5456b51c9e79e2033b4aceebf2f9ada930d3fce7709"
+      },
+      "valid": {
+        "fees.py": "45d3b3502da04c81814ab0df55770382b3c20458eaa0bd78cc327b603bc09d38",
+        "ledger/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ledger/units.py": "b217fe2b8aa089ef1f136f4648940b25781f0711249e00436c7c8b1aec68293f",
+        "ledger/units.pyi": "548c1064c9ecbe52c150f04ec970cb7ab06530f08a3079c32dd6e6ca3f2dfec2",
+        "pyproject.toml": "8676e641465a6551e9e9cffd7faa1e6a42f9b724809813c903d7edcb52f3006f",
+        "test_invoice.py": "be0420034a4265b9ba79f5456b51c9e79e2033b4aceebf2f9ada930d3fce7709"
+      }
+    }
+  },
+  "wrapper": {
+    "affected": [
+      ".::.::TestGrid"
+    ],
+    "controls": [],
+    "runner": "go",
+    "variants": {
+      "base": {
+        "axis/grid.go": "58b57b754cb2886b2a709742f5648333b7b49bc5393eeba5d31b7eedc773664b",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "102b8e56194c46e1980f22cb1ced48162ea870169602fb600f04fca02510e10f",
+        "scale.go": "c58beecb7db8e1d6e5e21fd2ad2c9d207ec103b675a8b15e32a3ca7d14348b3d"
+      },
+      "fault": {
+        "axis/grid.go": "3897bc2e96612100b6feef32b549553ff98c8a37fdcb9acb99533aa36e385ea7",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "102b8e56194c46e1980f22cb1ced48162ea870169602fb600f04fca02510e10f",
+        "scale.go": "c58beecb7db8e1d6e5e21fd2ad2c9d207ec103b675a8b15e32a3ca7d14348b3d"
+      },
+      "unrelated": {
+        "axis/grid.go": "58b57b754cb2886b2a709742f5648333b7b49bc5393eeba5d31b7eedc773664b",
+        "fees.go": "e9730aac8a95552573ff151bfd51084da3c43973a534b535a1776409f9c8664e",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "102b8e56194c46e1980f22cb1ced48162ea870169602fb600f04fca02510e10f",
+        "scale.go": "c58beecb7db8e1d6e5e21fd2ad2c9d207ec103b675a8b15e32a3ca7d14348b3d"
+      },
+      "valid": {
+        "axis/grid.go": "ea4c4381255943bf5682713e02b5a6b461d4365cc6afd74c8a48d61433be1b8c",
+        "fees.go": "ffc6bcdc3cab32efa81e915556cd0f11933e045e49aa36c299a987f8080b44cc",
+        "go.mod": "4cd53eb334a66570c4746b4e4808089048a6adc7f332d76201b6d2e7cd5a837e",
+        "plot_test.go": "102b8e56194c46e1980f22cb1ced48162ea870169602fb600f04fca02510e10f",
+        "scale.go": "c58beecb7db8e1d6e5e21fd2ad2c9d207ec103b675a8b15e32a3ca7d14348b3d"
+      }
+    }
+  }
+}

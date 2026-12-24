@@ -22,6 +22,7 @@ use crate::queries::{
 use crate::text_scan::scan_word;
 
 pub(crate) mod arity;
+mod constructed;
 pub(crate) mod include_reach;
 mod js_bindings;
 mod js_modules;
@@ -34,7 +35,9 @@ mod sections;
 mod type_names;
 pub(crate) mod variant_names;
 
-pub(crate) use sections::{destructurings, enum_variant_names, tests_at, uses_of_variants};
+pub(crate) use sections::{
+    destructurings, enum_variant_names, selection_tests_at, tests_at, uses_of_variants,
+};
 
 const RESOLVER_ROW_CAP: usize = 5_000;
 const OTHER_DEFINITION_CAP: usize = 12;
@@ -124,6 +127,7 @@ pub fn reference_report_for_edit(
             arity_exclusion: false,
             absent_target: crate::queries::get_symbol_by_id(conn, &target.symbol_id)?.is_none(),
             access_split: true,
+            sites_and_tests_only: false,
         },
         absent_condition,
     )
@@ -162,6 +166,7 @@ pub(crate) fn reference_report_for_removed_member(
             arity_exclusion: false,
             absent_target: true,
             access_split: true,
+            sites_and_tests_only: false,
         },
         None,
     )
@@ -189,6 +194,7 @@ const IMPACT_REPORT_MODE: ReportMode = ReportMode {
     arity_exclusion: true,
     absent_target: false,
     access_split: false,
+    sites_and_tests_only: false,
 };
 
 impl<'a> ImpactReporter<'a> {
@@ -207,7 +213,10 @@ impl<'a> ImpactReporter<'a> {
             &mut self.accounting,
             target,
             time_limit.min(ACCOUNTING_TIME_LIMIT),
-            IMPACT_REPORT_MODE,
+            ReportMode {
+                sites_and_tests_only: true,
+                ..IMPACT_REPORT_MODE
+            },
             None,
         )
     }
@@ -250,6 +259,7 @@ struct ReportMode {
     /// Order the sites of a field, property, variable, or constant by access and count them;
     /// without it the sites keep their access facts and their order.
     access_split: bool,
+    sites_and_tests_only: bool,
 }
 
 fn report_within(
@@ -263,6 +273,7 @@ fn report_within(
         arity_exclusion: true,
         absent_target: false,
         access_split: true,
+        sites_and_tests_only: false,
     };
     report_with(conn, root, target, time_limit, mode, None)
 }
@@ -386,7 +397,14 @@ fn report_with_accounting(
         }
     }
 
-    let reach = sections::reach_sections(accounting, target, &sites)?;
+    let reach = if mode.sites_and_tests_only {
+        sections::ReachSections {
+            tests: sections::calling_tests(conn, root, target, &sites, false)?,
+            ..Default::default()
+        }
+    } else {
+        sections::reach_sections(accounting, target, &sites)?
+    };
     cannot_see.splice(0..0, cannot_see_for_language(&target.language));
     cannot_see.extend(reach.notes);
     let access_counts = match mode.access_split {
@@ -401,6 +419,7 @@ fn report_with_accounting(
         text_scan: text.summary,
         cannot_see,
         imports: match mode.absent_target {
+            _ if mode.sites_and_tests_only => Vec::new(),
             true => import_sites_of_absent(
                 conn,
                 &target.name,
@@ -1890,9 +1909,9 @@ struct Accounting<'a> {
     /// The judge stops here, so the cheaper checks of the judged rows still fit in the limit.
     judge_deadline: Instant,
     deadline: Instant,
-    judge_plain_stmt: RefCell<Option<Statement<'a>>>,
-    judge_chain_stmt: RefCell<Option<Statement<'a>>>,
-    receiver_chain_owner_stmt: RefCell<Option<Statement<'a>>>,
+    judge_plain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    judge_chain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    receiver_chain_owner_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
     receiver_chain_owner_evidence_cache:
         RefCell<Option<(Vec<String>, Rc<ReceiverChainOwnerEvidence>)>>,
     receiver_chain_pending_base_stmt: RefCell<Option<Statement<'a>>>,
@@ -1900,8 +1919,8 @@ struct Accounting<'a> {
     /// The target when the index no longer holds it, and the judge that reads its columns from
     /// the symbol instead of joining its row.
     absent: Option<Symbol>,
-    absent_judge_plain_stmt: RefCell<Option<Statement<'a>>>,
-    absent_judge_chain_stmt: RefCell<Option<Statement<'a>>>,
+    absent_judge_plain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
+    absent_judge_chain_stmt: RefCell<Option<rusqlite::CachedStatement<'a>>>,
     absent_receiver_chain_target_stmt: RefCell<Option<Statement<'a>>>,
     /// The C# `#if` condition of the branch that julie kept the target from.
     target_condition: Option<String>,
@@ -2008,12 +2027,12 @@ impl<'a> Accounting<'a> {
         let mut owner_slot = self.receiver_chain_owner_stmt.borrow_mut();
         if owner_slot.is_none() {
             let sql = crate::queries::typed_receiver_chain_owner_rows_sql();
-            *owner_slot = Some(self.conn.prepare(&sql)?);
+            *owner_slot = Some(self.conn.prepare_cached(&sql)?);
         }
         let owner_rows = owner_slot
             .as_mut()
             .expect("receiver-chain owner query was just prepared")
-            .query_map(params![pending_json], |row| {
+            .query_map(params![pending_json, true], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2664,6 +2683,7 @@ impl<'a> Accounting<'a> {
                 let judged = self.judge(
                     &spec.name,
                     &other.symbol_id,
+                    false,
                     &chunk_rows,
                     &receiver_chain_statuses,
                 )?;
@@ -3231,6 +3251,7 @@ impl<'a> Accounting<'a> {
         &self,
         name: &str,
         target_id: &str,
+        use_resolver: bool,
         rows: &[&NameRow],
         receiver_chain_statuses: &HashMap<String, Option<i64>>,
     ) -> Result<HashMap<String, Judged>, QueryError> {
@@ -3265,7 +3286,7 @@ impl<'a> Accounting<'a> {
         };
         if slot.is_none() {
             let sql = judge_sql(self.conn, absent.is_some(), receiver_chain);
-            *slot = Some(self.conn.prepare(&sql)?);
+            *slot = Some(self.conn.prepare_cached(&sql)?);
         }
         let stmt = slot.as_mut().expect("judge statement was just prepared");
         let mut rows = match (absent, typed_receiver_chain) {
@@ -3299,9 +3320,12 @@ impl<'a> Accounting<'a> {
                 target_id,
                 pending,
                 identifiers,
-                chain_status_json
+                chain_status_json,
+                use_resolver
             ])?,
-            (None, false) => stmt.query(params![name, target_id, pending, identifiers])?,
+            (None, false) => {
+                stmt.query(params![name, target_id, pending, identifiers, use_resolver])?
+            }
         };
         let mut judged = HashMap::new();
         while let Some(row) = rows.next()? {
@@ -3310,7 +3334,7 @@ impl<'a> Accounting<'a> {
             judged.insert(
                 format!("{source}:{id}"),
                 Judged {
-                    claimed: row.get::<_, i64>(2)? != 0,
+                    claimed: row.get(2)?,
                     basis: row.get(3)?,
                 },
             );
@@ -3387,6 +3411,7 @@ impl<'a> Accounting<'a> {
                 let judged = self.judge(
                     &spec.name,
                     &member.symbol_id,
+                    !absent_member,
                     &chunk_rows,
                     &receiver_chain_statuses,
                 )?;
@@ -3539,6 +3564,59 @@ impl<'a> Accounting<'a> {
                 false,
             )));
         }
+        if row.language == "go"
+            && target.language == "go"
+            && row.is_call()
+            && target.kind == "function"
+            && target.parent_symbol_id.is_none()
+            && spec.group.len() == 1
+            && row.namespace.is_empty()
+            && let Some(alias) = row.receiver.as_deref()
+            && self.go_package_target(row, alias, &target.name, &target.symbol_id)?
+        {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Proven,
+                "qualified path",
+                false,
+            )));
+        }
+        if matches!(row.language.as_str(), "python" | "go")
+            && target.kind == "method"
+            && row.is_call()
+            && let (Some(caller), Some(receiver)) = (
+                row.caller_id.as_deref(),
+                row.namespace
+                    .first()
+                    .map(String::as_str)
+                    .or(row.receiver.as_deref()),
+            )
+            && is_plain_identifier(receiver)
+            && self.with_statement(
+                "SELECT 1 FROM symbols local
+                WHERE local.parent_symbol_id=?1 AND local.path=?2 AND local.name=?3
+                  AND local.kind IN ('variable','parameter') AND local.start_line <= ?4
+                  AND EXISTS(SELECT 1 FROM identifiers i WHERE i.path=local.path
+                    AND i.containing_symbol_id=?1 AND i.name=local.name AND i.kind='variable_ref'
+                    AND i.start_line>local.start_line AND i.start_line<=?4
+                    AND json_extract(i.metadata_json,'$.access') LIKE '%write%')",
+                |stmt| stmt.exists(params![caller, row.path, receiver, row.site_line as i64]),
+            )?
+        {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Unresolved,
+                "receiver was reassigned",
+                false,
+            )));
+        }
+        if spec.group.len() == 1
+            && (self.constructed_owner(row, target)? || self.python_field_owner(row, target)?)
+        {
+            return Ok(Some(Verdict::new(
+                SiteLabel::Proven,
+                "receiver type",
+                false,
+            )));
+        }
         if let Some(typed_receiver) = claims.get(&row.key).and_then(|claim| claim.typed_receiver) {
             return Ok(match typed_receiver {
                 TypedReceiverClaim::ReachesTarget => {
@@ -3612,6 +3690,27 @@ impl<'a> Accounting<'a> {
                     _ => shadow.resolves_to(),
                 };
                 return Ok(Some(Verdict::new(SiteLabel::Excluded, basis, false)));
+            }
+        }
+        if row.language == "python"
+            && target.language == "python"
+            && row.is_call()
+            && target.kind == "function"
+            && target.parent_symbol_id.is_none()
+        {
+            if target.path.ends_with(".pyi") {
+                return Ok(Some(Verdict::new(
+                    SiteLabel::Unresolved,
+                    "a stub declares no runtime body",
+                    false,
+                )));
+            }
+            if spec.group.len() == 1
+                && row.is_bare_use()
+                && self.direct_python_implementation(row, target)?
+                && self.other_import_matches(row, &spec.name, group_ids)? == 0
+            {
+                return Ok(Some(Verdict::new(SiteLabel::Proven, IMPORT_BASIS, true)));
             }
         }
         if let Some(line) = self.js_enclosing_binding_line(row, &spec.name)? {
@@ -4297,6 +4396,129 @@ impl<'a> Accounting<'a> {
         Ok(&self.import_matches[&key])
     }
 
+    fn direct_python_implementation(
+        &self,
+        row: &NameRow,
+        target: &Symbol,
+    ) -> Result<bool, QueryError> {
+        if !target.path.ends_with(".py") {
+            return Ok(false);
+        }
+        let stub = format!("{}i", target.path);
+        let direct=self.with_statement(
+            "SELECT 1 FROM symbols stub
+             WHERE stub.path=?1 AND stub.name=?2 AND stub.kind='function' AND stub.parent_symbol_id IS NULL
+               AND EXISTS(SELECT 1 FROM symbols binding WHERE binding.path=?3 AND binding.name=?2
+                   AND binding.kind='import' AND binding.parent_symbol_id IS NULL
+                   AND json_extract(binding.metadata_json,'$.importedName')=?2)",
+            |stmt| stmt.exists(params![stub,target.name,row.path]),
+        )?;
+        Ok(direct
+            && self
+                .python_runtime_binding(&row.path, &target.name, &target.name, &target.path)?
+                .as_deref()
+                == Some(target.symbol_id.as_str()))
+    }
+
+    fn python_runtime_binding(
+        &self,
+        importer: &str,
+        binding: &str,
+        name: &str,
+        runtime: &str,
+    ) -> Result<Option<String>, QueryError> {
+        let Some(module) = runtime.strip_suffix(".py") else {
+            return Ok(None);
+        };
+        if self.with_statement(
+            "SELECT 1 FROM files WHERE path IN (?1||'/__init__.py',?1||'/__init__.pyi')",
+            |stmt| stmt.exists([module]),
+        )? {
+            return Ok(None);
+        }
+        let module = module.replace('/', ".");
+        let (package, leaf) = module.rsplit_once('.').unwrap_or(("", &module));
+        let source = self.with_statement(
+            "SELECT CASE WHEN kind='import' AND parent_symbol_id IS NULL AND json_valid(metadata_json)
+                  AND (signature LIKE 'import %' OR (?2=?3 AND json_extract(metadata_json,'$.importedName')=?3))
+                  THEN json_extract(metadata_json,'$.source') END FROM symbols
+             WHERE path=?1 AND name=?2 LIMIT 2",
+            |stmt| {
+                stmt.query_map(params![importer, binding, name], |r| {
+                    r.get::<_, Option<String>>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            },
+        )?;
+        let [Some(source)] = source.as_slice() else {
+            return Ok(None);
+        };
+        if source == package && binding != name {
+            let init = format!("{}/__init__.py", package.replace('.', "/"));
+            let exports = self.with_statement(
+                "SELECT signature FROM symbols WHERE path=?1 AND parent_symbol_id IS NULL LIMIT 2",
+                |stmt| {
+                    stmt.query_map([init], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                },
+            )?;
+            if exports != [format!("from .{leaf} import *")] {
+                return Ok(None);
+            }
+            let literal = self.with_statement(
+                "SELECT signature FROM symbols s WHERE s.path=?1 AND s.name='__all__'
+                   AND s.parent_symbol_id IS NULL AND s.kind='variable'
+                   AND NOT EXISTS (SELECT 1 FROM identifiers i WHERE i.file_id=s.file_id
+                     AND (i.name='__all__' OR json_extract(i.metadata_json,'$.receiver')='__all__'))
+                 LIMIT 2",
+                |stmt| {
+                    stmt.query_map([runtime], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                },
+            )?;
+            let [list] = literal.as_slice() else {
+                return Ok(None);
+            };
+            let Some(items) = list
+                .split_once('=')
+                .and_then(|(_, v)| v.trim().strip_prefix('[')?.strip_suffix(']'))
+            else {
+                return Ok(None);
+            };
+            let mut found = false;
+            for item in items.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                let Some(item) = item
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| item.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                else {
+                    return Ok(None);
+                };
+                if !is_plain_identifier(item) {
+                    return Ok(None);
+                }
+                found |= item == name;
+            }
+            if !found {
+                return Ok(None);
+            }
+        } else if source != &module {
+            return Ok(None);
+        }
+        let ids = self.with_statement(
+            "SELECT CASE WHEN kind='function' THEN symbol_id ELSE '' END FROM symbols WHERE path=?1 AND name=?2 AND parent_symbol_id IS NULL
+             AND language='python' LIMIT 2",
+            |stmt| {
+                stmt.query_map(params![runtime, name], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            },
+        )?;
+        Ok(match ids.as_slice() {
+            [id] => Some(id.clone()),
+            _ => None,
+        })
+    }
+
     /// How many top-level definitions outside the target group the import behind the row also
     /// reaches: a package import (`import * as z from "zod"`) can match every file of the package.
     fn other_import_matches(
@@ -4307,6 +4529,24 @@ impl<'a> Accounting<'a> {
     ) -> Result<usize, QueryError> {
         let receiver = row.receiver.clone().unwrap_or_default();
         let matches = self.import_matches_of(&row.path, &receiver, name)?.to_vec();
+        let mut export_dir = None;
+        if row.language == "python"
+            && row.is_call()
+            && matches.len() > 1
+            && group_ids.len() == 1
+            && let Some(binding) = row.qualifier()
+            && binding == receiver
+            && let Some((id, path, _)) = matches
+                .iter()
+                .find(|(id, _, _)| group_ids.contains(id.as_str()))
+            && let Some((directory, _)) = path.rsplit_once('/')
+            && self
+                .python_runtime_binding(&row.path, binding, name, path)?
+                .as_ref()
+                == Some(id)
+        {
+            export_dir = Some(directory);
+        }
         let mut count = 0;
         for (symbol_id, path, _) in &matches {
             if group_ids.contains(symbol_id.as_str()) {
@@ -4314,6 +4554,27 @@ impl<'a> Accounting<'a> {
             }
             if row.language == "python"
                 && !self.python_import_reaches(row, name, &path.replace('\\', "/"))?
+            {
+                continue;
+            }
+            if let Some(directory) = export_dir
+                && path
+                    .rsplit_once('/')
+                    .is_some_and(|(dir, _)| dir == directory)
+                && (path.ends_with(".py") || path.ends_with(".pyi"))
+            {
+                continue;
+            }
+            if row.language == "python"
+                && let Some(runtime) = path.strip_suffix('i').filter(|p| p.ends_with(".py"))
+                && self
+                    .python_runtime_binding(
+                        &row.path,
+                        row.qualifier().unwrap_or(name),
+                        name,
+                        runtime,
+                    )?
+                    .is_some_and(|id| group_ids.contains(id.as_str()))
             {
                 continue;
             }
@@ -5926,10 +6187,20 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
         absent_target,
         typed_receivers_cte,
     );
+    // Indexed type and member claims come from resolver_ids in claims(). Keep their
+    // evidence even without a predicate match. Removed targets need the predicate itself.
+    let resolver_site = "p.src = 'I' AND p.kind IN ('type_usage', 'member_access')";
+    let (claimed, keep) = if absent_target {
+        (
+            format!("CASE WHEN {resolver_site} THEN COALESCE(({predicate}), 0) ELSE 1 END"),
+            resolver_site.to_owned(),
+        )
+    } else {
+        // A competing definition must prove its own claim, even for these identifiers.
+        ("1".to_owned(), format!(":use_resolver AND {resolver_site}"))
+    };
     format!(
-        "{cte_prefix}SELECT p.src, p.row_id,
-                CASE WHEN p.src = 'I' AND p.kind IN ('type_usage', 'member_access')
-                     THEN COALESCE(({predicate}), 0) ELSE 1 END AS claimed,
+        "{cte_prefix}SELECT p.src, p.row_id, {claimed} AS claimed,
                 {evidence} AS basis
          FROM (
              SELECT 'P' AS src, CAST(pr.rowid AS TEXT) AS row_id,
@@ -5957,8 +6228,7 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
          {target_join}
          LEFT JOIN symbols {parent} ON {parent}.symbol_id = {target}.parent_symbol_id
          {receiver_chain_status_join}
-         WHERE {predicate}
-            OR (p.src = 'I' AND p.kind IN ('type_usage', 'member_access'))"
+         WHERE ({keep}) OR ({predicate})"
     )
 }
 
@@ -6531,7 +6801,7 @@ mod tests {
 
         assert!(!plain.contains("receiver_chain_status"));
         assert!(
-            plain.len() < 200_000,
+            plain.len() < 150_000,
             "plain judge SQL grew to {} bytes",
             plain.len()
         );
@@ -6727,7 +6997,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("src/lib.rs"),
-            "pub struct Alpha;\nimpl Alpha {\n    pub fn ping(&self) {}\n    pub fn run(&self) {}\n}\n\npub struct Beta;\nimpl Beta {\n    pub fn run(&self) {}\n}\n",
+            "pub struct Alpha;\nimpl Alpha {\n    pub fn ping(&self) {}\n    pub fn run(&self) {}\n}\n\npub struct Beta;\nimpl Beta {\n    pub fn run(&self) {}\n}\n#[test]\nfn verify_ping() { Alpha.ping(); }\n",
         )
         .unwrap();
         std::fs::write(
@@ -6765,6 +7035,17 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(shape(&reused), shape(&fresh), "target={}", target.name);
+            let identities = |r: &ReferenceReport| {
+                r.tests
+                    .iter()
+                    .map(|test| (test.symbol_id.clone(), test.name_only))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(identities(&reused), identities(&fresh));
+            if target.name == "ping" {
+                assert!(reused.tests.iter().any(|t| t.name == "verify_ping"));
+            }
+            assert!(reused.tests.iter().all(|t| t.command.is_none()));
             assert!(
                 reused.sites.iter().any(|s| s.label == SiteLabel::Proven),
                 "expected proven site for {}",

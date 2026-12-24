@@ -1,0 +1,16 @@
+{"extension": "js", "esm": false, "edit": "fault", "command": "npx vitest run logic.test.js -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "js", "esm": false, "edit": "valid", "command": "npx vitest run logic.test.js -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "jsx", "esm": false, "edit": "fault", "command": "npx vitest run logic.test.jsx -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "jsx", "esm": false, "edit": "valid", "command": "npx vitest run logic.test.jsx -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "ts", "esm": false, "edit": "fault", "command": "npx vitest run logic.test.ts -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "ts", "esm": false, "edit": "valid", "command": "npx vitest run logic.test.ts -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "tsx", "esm": false, "edit": "fault", "command": "npx vitest run logic.test.tsx -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "tsx", "esm": false, "edit": "valid", "command": "npx vitest run logic.test.tsx -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "js", "esm": true, "edit": "fault", "command": "npx vitest run logic.test.js -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "js", "esm": true, "edit": "valid", "command": "npx vitest run logic.test.js -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "jsx", "esm": true, "edit": "fault", "command": "npx vitest run logic.test.jsx -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "jsx", "esm": true, "edit": "valid", "command": "npx vitest run logic.test.jsx -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "ts", "esm": true, "edit": "fault", "command": "npx vitest run logic.test.ts -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "ts", "esm": true, "edit": "valid", "command": "npx vitest run logic.test.ts -t \"warm\"", "warm": "passed", "cold": "skipped"}
+{"extension": "tsx", "esm": true, "edit": "fault", "command": "npx vitest run logic.test.tsx -t \"warm\"", "warm": "failed", "cold": "skipped"}
+{"extension": "tsx", "esm": true, "edit": "valid", "command": "npx vitest run logic.test.tsx -t \"warm\"", "warm": "passed", "cold": "skipped"}

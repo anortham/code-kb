@@ -5169,7 +5169,14 @@ fn pending_target_predicate_without_typed_receiver_chain_for(
     parent: &str,
     typed_receivers_cte: Option<&str>,
 ) -> String {
-    pending_target_predicate_builder(conn, target, parent, None, None, false, typed_receivers_cte)
+    pending_target_predicate_builder(
+        conn,
+        target,
+        parent,
+        None,
+        ChainMode::Legacy,
+        typed_receivers_cte,
+    )
 }
 
 fn pending_target_predicate_without_typed_receiver_chain(
@@ -5196,8 +5203,7 @@ fn pending_target_predicate_with_receiver_chain_owner(
         target,
         parent,
         None,
-        Some(receiver_chain_owner),
-        true,
+        ChainMode::Bound(receiver_chain_owner),
         typed_receivers_cte,
     )
 }
@@ -5213,8 +5219,7 @@ pub(crate) fn pending_target_predicate_with_receiver_chain_status(
         target,
         parent,
         receiver_chain_status,
-        None,
-        true,
+        ChainMode::Inline,
         None,
     )
 }
@@ -5231,10 +5236,18 @@ pub(crate) fn pending_target_predicate_for_judge(
         target,
         parent,
         receiver_chain_status,
-        None,
-        true,
+        ChainMode::Inline,
         typed_receivers_cte,
     )
+}
+
+#[derive(Clone, Copy)]
+enum ChainMode<'a> {
+    Legacy,
+    Inline,
+    Bound(&'a str),
+    // A complete owner map is empty. Keep the multi-segment guard on single receivers.
+    Unresolved,
 }
 
 fn pending_target_predicate_builder(
@@ -5242,8 +5255,7 @@ fn pending_target_predicate_builder(
     target: &str,
     parent: &str,
     receiver_chain_status: Option<&str>,
-    receiver_chain_owner: Option<&str>,
-    include_typed_receiver_chain: bool,
+    mode: ChainMode,
     typed_receivers_cte: Option<&str>,
 ) -> String {
     let ns = "json_each(CASE WHEN json_valid(p.target_namespace_json) THEN p.target_namespace_json ELSE '[]' END)";
@@ -5301,18 +5313,20 @@ fn pending_target_predicate_builder(
     };
     let receiver_chain_json = PENDING_RECEIVER_CHAIN_JSON;
     let typed_receiver_chain_supported = has_typed_receiver_chain_support(conn);
+    let include_typed_receiver_chain = !matches!(mode, ChainMode::Legacy);
     let typed_receiver_chain = if typed_receiver_chain_supported && include_typed_receiver_chain {
         let matches_target = match receiver_chain_status {
             Some(status) => format!(
                 "({status}) IN ({RECEIVER_CHAIN_STATUS_RECEIVER_TYPE}, {RECEIVER_CHAIN_STATUS_QUALIFIED_PATH})"
             ),
             // A NULL owner gives the status NULL or 0, so a bound owner skips the status query.
-            None => match receiver_chain_owner {
-                Some(owner) => format!(
+            None => match mode {
+                ChainMode::Unresolved | ChainMode::Legacy => "0".into(),
+                ChainMode::Bound(owner) => format!(
                     "({owner} IS NOT NULL AND {})",
                     typed_receiver_chain_matches_target_sql(owner, target)
                 ),
-                None => typed_receiver_chain_matches_target_sql(
+                ChainMode::Inline => typed_receiver_chain_matches_target_sql(
                     &pending_receiver_chain_owner_sql(),
                     target,
                 ),
@@ -7789,7 +7803,7 @@ fn java_import_path_sql(alias: &str) -> String {
     )
 }
 
-fn go_import_path_sql(alias: &str) -> String {
+pub(crate) fn go_import_path_sql(alias: &str) -> String {
     let import = format!("trim(substr({alias}.signature, 8))");
     format!(
         "CASE
@@ -7806,7 +7820,7 @@ fn go_path_directory_sql(path: &str) -> String {
     format!("rtrim({path}, replace({path}, '/', ''))")
 }
 
-fn go_import_owner_sql(
+pub(crate) fn go_import_owner_sql(
     target: &str,
     qualified_type: &str,
     source_path: &str,
@@ -8624,7 +8638,8 @@ fn typed_receiver_chain_owner_sql(
 }
 
 /// Each pending row of `?1` with a receiver chain and its owner value in the form of
-/// [`ReceiverChainProjection::RootAndOwner`].
+/// [`ReceiverChainProjection::RootAndOwner`]. Only reports (?2) use the file
+/// language when the caller is absent and omit import rows.
 pub(crate) fn typed_receiver_chain_owner_rows_sql() -> String {
     let receiver_chain_json = "json_insert(
         CASE WHEN json_valid(pending.target_namespace_json)
@@ -8636,7 +8651,7 @@ pub(crate) fn typed_receiver_chain_owner_rows_sql() -> String {
         "pending.from_symbol_id",
         "pending.path",
         "pending.start_line",
-        "COALESCE(source.language, source_file.language, '')",
+        "COALESCE(source.language, CASE WHEN ?2 THEN source_file.language END, '')",
         receiver_chain_json,
         ReceiverChainProjection::RootAndOwner,
     );
@@ -8646,7 +8661,7 @@ pub(crate) fn typed_receiver_chain_owner_rows_sql() -> String {
          LEFT JOIN symbols source ON source.symbol_id = pending.from_symbol_id
          LEFT JOIN files source_file ON source_file.file_id = pending.file_id
          WHERE pending.rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
-           AND pending.kind != 'imports'
+           AND (NOT ?2 OR pending.kind != 'imports')
            AND json_array_length({receiver_chain_json}) > 1
            AND pending.target_receiver IS NOT NULL AND pending.target_receiver != ''"
     )
@@ -9807,6 +9822,7 @@ struct CollectedWalk {
 struct CallerWalk {
     level_sql: Option<String>,
     legacy_level_sql: Option<String>,
+    unresolved_level_sql: Option<String>,
     rows: Vec<(String, usize, i64)>,
     seen: HashSet<(String, i64, bool)>,
     frontier: Vec<(String, usize, i64)>,
@@ -9825,14 +9841,14 @@ impl CallerWalk {
     ) -> Result<Self, QueryError> {
         let has_type_facts = has_pending && has_type_fact_support(conn);
         let typed_receivers_cte = has_type_facts.then_some("typed_receivers");
-        let build_level_sql = |include_typed_receiver_chain| {
+        let build_level_sql = |mode| {
             let branches = walk_caller_branches(
                 conn,
                 has_relationships,
                 has_pending,
                 "?1",
                 include_low_signal,
-                include_typed_receiver_chain,
+                mode,
                 typed_receivers_cte,
             );
             let typed_receivers_def = if has_type_facts {
@@ -9868,11 +9884,13 @@ impl CallerWalk {
                 )
             })
         };
-        let level_sql = build_level_sql(true);
-        let legacy_level_sql = build_level_sql(false);
+        let owner = bound_receiver_chain_owner_sql("?3");
+        let level_sql = build_level_sql(ChainMode::Bound(&owner));
+        let legacy_level_sql = build_level_sql(ChainMode::Legacy);
         let mut walk = CallerWalk {
             level_sql,
             legacy_level_sql,
+            unresolved_level_sql: build_level_sql(ChainMode::Unresolved),
             rows: Vec::new(),
             seen: HashSet::new(),
             frontier: Vec::new(),
@@ -9903,6 +9921,7 @@ impl CallerWalk {
             return Ok(());
         }
         let mut full_stmt = None;
+        let mut unresolved_stmt = None;
         let mut legacy_stmt = None;
         let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn);
         let root = index_root(conn);
@@ -9911,19 +9930,27 @@ impl CallerWalk {
             let frontier = std::mem::take(&mut self.frontier);
             let needs_full = pending_receiver_chain_requires_full_for_frontier(conn, &frontier);
             let steps = if needs_full {
-                if full_stmt.is_none() {
-                    full_stmt = Some(conn.prepare(full_sql)?);
-                }
                 let owners = pending_receiver_chain_owners(conn, &frontier)?;
+                let (slot, sql) = if owners == "{}" {
+                    (
+                        &mut unresolved_stmt,
+                        self.unresolved_level_sql.as_ref().unwrap_or(full_sql),
+                    )
+                } else {
+                    (&mut full_stmt, full_sql)
+                };
+                if slot.is_none() {
+                    *slot = Some(conn.prepare_cached(sql)?);
+                }
                 level_callers(
-                    full_stmt.as_mut().expect("prepared full walk"),
+                    slot.as_mut().expect("prepared typed walk"),
                     bound,
                     &frontier,
                     Some(&owners),
                 )?
             } else {
                 if legacy_stmt.is_none() {
-                    legacy_stmt = Some(conn.prepare(legacy_sql)?);
+                    legacy_stmt = Some(conn.prepare_cached(legacy_sql)?);
                 }
                 level_callers(
                     legacy_stmt.as_mut().expect("prepared legacy walk"),
@@ -9974,14 +10001,17 @@ impl CallerWalk {
         if !unexpanded.is_empty() {
             let (sql, owners) =
                 if pending_receiver_chain_requires_full_for_frontier(conn, &unexpanded) {
-                    (
-                        full_sql,
-                        Some(pending_receiver_chain_owners(conn, &unexpanded)?),
-                    )
+                    let owners = pending_receiver_chain_owners(conn, &unexpanded)?;
+                    let sql = if owners == "{}" {
+                        self.unresolved_level_sql.as_ref().unwrap_or(full_sql)
+                    } else {
+                        full_sql
+                    };
+                    (sql, Some(owners))
                 } else {
                     (legacy_sql, None)
                 };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare_cached(sql)?;
             let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn);
             let root = index_root(conn);
             let mut includes =
@@ -10250,7 +10280,7 @@ fn receiver_chain_owner_map(
     params: impl rusqlite::Params,
 ) -> Result<String, QueryError> {
     let sql = format!(
-        "WITH {ctes} owners(pending_id, owner_id) AS (
+        "WITH {ctes} owners(pending_id, owner_id) AS MATERIALIZED (
              SELECT CAST(p.rowid AS TEXT), {owner}
              FROM pending_relationships p
              {joins}
@@ -10263,7 +10293,9 @@ fn receiver_chain_owner_map(
          FROM owners WHERE owner_id IS NOT NULL",
         owner = pending_receiver_chain_owner_sql(),
     );
-    Ok(conn.query_row(&sql, params, |row| row.get(0))?)
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params, |row| row.get(0))?)
 }
 
 /// The receiver-chain owners of the pending calls that can reach a row of `frontier`: the calls
@@ -10277,9 +10309,8 @@ fn pending_receiver_chain_owners(
         .map(|(symbol_id, _, _)| symbol_id.as_str())
         .collect();
     let frontier_json = serde_json::to_string(&frontier_ids).unwrap_or_else(|_| "[]".into());
-    receiver_chain_owner_map(
-        conn,
-        "frontier_ids(symbol_id) AS (
+    let sql = format!(
+        "WITH frontier_ids(symbol_id) AS (
              SELECT value FROM json_each(?1)
          ), target_names(name) AS (
              SELECT s.name
@@ -10290,11 +10321,53 @@ fn pending_receiver_chain_owners(
              JOIN symbols ctor ON ctor.symbol_id = f.symbol_id AND ctor.kind = 'constructor'
              JOIN symbols parent ON parent.symbol_id = ctor.parent_symbol_id
              WHERE parent.kind IN ('class', 'struct', 'record')
-         ),",
-        "JOIN target_names target ON target.name = p.target_terminal_name",
-        "1",
-        [&frontier_json],
-    )
+         )
+         SELECT p.rowid FROM pending_relationships p
+         JOIN target_names target ON target.name = p.target_terminal_name
+         WHERE json_array_length({PENDING_RECEIVER_CHAIN_JSON}) > 1
+           AND p.target_receiver IS NOT NULL AND p.target_receiver != ''"
+    );
+    let mut pending = conn.prepare_cached(&sql)?;
+    let mut ids = pending
+        .query_map([frontier_json], |row| row.get::<_, i64>(0))?
+        .peekable();
+    if ids.peek().is_none() {
+        return Ok("{}".into());
+    }
+    let mut map = String::from("{");
+    let mut owners = conn.prepare_cached(&typed_receiver_chain_owner_rows_sql())?;
+    // Stream bounded batches through the same prepared owner query as the report.
+    // No report evidence or target decisions cross the boundary between the two.
+    loop {
+        let chunk = ids
+            .by_ref()
+            .take(MAX_RESULT_LIMIT)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let mut rows = owners.query(params![
+            serde_json::to_string(&chunk).expect("integer array"),
+            false
+        ])?;
+        while let Some(row) = rows.next()? {
+            let Some(value) = row.get::<_, Option<String>>(1)? else {
+                continue;
+            };
+            let Some((_, owner)) = value.split_once(':') else {
+                continue;
+            };
+            let key: String = row.get(0)?;
+            if map.len() > 1 {
+                map.push(',');
+            }
+            map.push_str(&serde_json::json!(&key[2..]).to_string());
+            map.push(':');
+            map.push_str(&serde_json::json!(owner).to_string());
+        }
+    }
+    map.push('}');
+    Ok(map)
 }
 
 fn collect_walk(
@@ -10719,7 +10792,7 @@ fn walk_caller_branches(
     has_pending: bool,
     depth_bound: &str,
     include_low_signal: bool,
-    include_typed_receiver_chain: bool,
+    mode: ChainMode,
     typed_receivers_cte: Option<&str>,
 ) -> Vec<String> {
     let mut recursive_branches = Vec::new();
@@ -10759,37 +10832,47 @@ fn walk_caller_branches(
             ""
         };
         let ns_condition = if has_target_namespace {
-            let predicate = if include_typed_receiver_chain {
-                pending_target_predicate_with_receiver_chain_owner(
-                    conn,
-                    "s_target",
-                    "s_target_parent",
-                    &bound_receiver_chain_owner_sql("?3"),
-                    typed_receivers_cte,
-                )
-            } else {
-                pending_target_predicate_without_typed_receiver_chain_for(
-                    conn,
-                    "s_target",
-                    "s_target_parent",
-                    typed_receivers_cte,
-                )
-            };
+            let predicate = pending_target_predicate_builder(
+                conn,
+                "s_target",
+                "s_target_parent",
+                None,
+                mode,
+                typed_receivers_cte,
+            );
             format!("AND {pred}", pred = predicate)
         } else {
             String::new()
         };
 
+        // A constructor also receives calls to its class. Materialize only the frontier
+        // so SQLite compiles the shared pending-call proof once for both paths.
+        let constructors = if has_target_namespace {
+            "UNION ALL
+             SELECT iw.symbol_id, iw.depth, 1, ctor.parent_symbol_id, 1
+             FROM impact_walk iw
+             JOIN symbols ctor ON ctor.symbol_id = iw.symbol_id
+             WHERE ctor.kind = 'constructor'"
+        } else {
+            ""
+        };
         recursive_branches.push(format!(
             "SELECT p.from_symbol_id, iw.depth + 1, iw.via, iw.symbol_id
-             FROM pending_relationships p
-             JOIN symbols s_target ON p.target_terminal_name = s_target.name
-             JOIN impact_walk iw ON s_target.symbol_id = iw.symbol_id
+             FROM (
+                 WITH targets(symbol_id, depth, via, target_id, construction) AS MATERIALIZED (
+                     SELECT symbol_id, depth, via, symbol_id, 0 FROM impact_walk
+                     {constructors}
+                 )
+                 SELECT * FROM targets
+             ) iw
+             CROSS JOIN symbols s_target ON s_target.symbol_id = iw.target_id
+             JOIN pending_relationships p ON p.target_terminal_name = s_target.name
              JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id
              {parent_join}
              WHERE iw.depth < {depth_bound}
-               AND {pending_language_filter}
-               {target_signal_filter}
+               AND ((iw.construction = 0 AND {pending_language_filter} {target_signal_filter})
+                    OR (iw.construction = 1 AND s_target.kind IN ('class', 'struct', 'record')
+                        AND +p.kind = 'calls' AND {call_language_filter}))
                {ns_condition}"
         ));
     }
@@ -10887,42 +10970,6 @@ fn walk_caller_branches(
                AND ctor.kind = 'constructor'
                AND +r.kind = 'calls'
                AND {constructor_call_language}"
-        ));
-    }
-    if has_pending && has_pending_namespace_column(conn) {
-        let constructor_call_language =
-            call_languages_compatible_sql("s_from.language", "s_target.language");
-        let predicate = if include_typed_receiver_chain {
-            pending_target_predicate_with_receiver_chain_owner(
-                conn,
-                "s_target",
-                "s_target_parent",
-                &bound_receiver_chain_owner_sql("?3"),
-                typed_receivers_cte,
-            )
-        } else {
-            pending_target_predicate_without_typed_receiver_chain_for(
-                conn,
-                "s_target",
-                "s_target_parent",
-                typed_receivers_cte,
-            )
-        };
-        recursive_branches.push(format!(
-            "SELECT p.from_symbol_id, iw.depth + 1, 1, iw.symbol_id
-             FROM impact_walk iw
-             CROSS JOIN symbols ctor ON ctor.symbol_id = iw.symbol_id
-             CROSS JOIN symbols s_target ON s_target.symbol_id = ctor.parent_symbol_id
-             JOIN pending_relationships p ON p.target_terminal_name = s_target.name
-             LEFT JOIN symbols s_target_parent ON s_target.parent_symbol_id = s_target_parent.symbol_id
-             JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id
-             WHERE iw.depth < {depth_bound}
-               AND ctor.kind = 'constructor'
-               AND s_target.kind IN ('class', 'struct', 'record')
-               AND +p.kind = 'calls'
-               AND {constructor_call_language}
-               AND {pred}",
-            pred = predicate
         ));
     }
     recursive_branches
@@ -11721,6 +11768,10 @@ mod tests {
 
     #[test]
     fn graph_queries_read_receiver_chain_owners_from_a_bound_map() {
+        use rusqlite::hooks::{AuthContext, Authorization};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE symbols (
@@ -11751,10 +11802,27 @@ mod tests {
         assert!(inline.contains(&owner));
         assert!(!walk.contains(&owner));
         assert!(walk.contains(&bound));
+        let authorizations = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&authorizations);
+        conn.authorizer(Some(move |_: AuthContext<'_>| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Authorization::Allow
+        }))
+        .unwrap();
         assert_eq!(
             pending_receiver_chain_owners(&conn, &[("send".to_string(), 0, 0)]).unwrap(),
             "{}"
         );
+        assert!(authorizations.swap(0, Ordering::Relaxed) > 0);
+        let mut report = conn
+            .prepare_cached(&typed_receiver_chain_owner_rows_sql())
+            .unwrap();
+        let key: String = report
+            .query_row(params!["[1]", true], |r| r.get(0))
+            .unwrap();
+        assert_eq!(key, "P:1");
+        assert_eq!(pending_receiver_chain_owners(&conn, &[]).unwrap(), "{}");
+        assert_eq!(authorizations.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -11801,7 +11869,7 @@ mod tests {
                 .prepare(&typed_receiver_chain_owner_rows_sql())
                 .unwrap();
             let rows = statement
-                .query_map(["[\"1\"]"], |row| {
+                .query_map(params!["[\"1\"]", true], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
                 })
                 .unwrap()

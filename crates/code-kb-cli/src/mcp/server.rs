@@ -65,6 +65,7 @@ struct ParkedPrepare {
 
 pub struct McpServer {
     pub workspace: Workspace,
+    previous_files: code_kb_core::edit_check::PreviousFiles,
     pub db_path: PathBuf,
     pub explicit_db: Option<PathBuf>,
     pub _watcher: Option<WatcherHandle>,
@@ -238,6 +239,7 @@ impl McpServer {
         let telemetry_conn = open_global_telemetry_db().ok();
 
         Ok(Self {
+            previous_files: Default::default(),
             launch_root: workspace.canonical_root.clone(),
             workspace,
             db_path,
@@ -299,6 +301,7 @@ impl McpServer {
             .position(|parked| paths_equal(&parked.root, &workspace.canonical_root))
             .map(|index| self.parked.swap_remove(index).prepare);
         self.prepared = true;
+        self.previous_files = Default::default();
         self.workspace = workspace;
         self.db_path = db_path;
         self.reconcile = match parked {
@@ -547,7 +550,7 @@ impl McpServer {
                             "type": "integer",
                             "minimum": 0,
                             "maximum": code_kb_core::queries::MAX_RESULT_LIMIT,
-                            "description": "Per section (default: 20)."
+                            "description": "Per section (default: 20; 3 when tests_only is true)."
                         },
                         "offset": {
                             "type": "integer",
@@ -557,6 +560,10 @@ impl McpServer {
                         "include_low_signal": {
                             "type": "boolean",
                             "description": "Include low-signal import, variable, parameter, field, property, module, and namespace impact rows (default: false)."
+                        },
+                        "tests_only": {
+                            "type": "boolean",
+                            "description": "Show runnable tests and commandless test locations for the uncommitted diff (default: false). Cannot be combined with symbol, symbol_id, file, or include_low_signal=true."
                         }
                     }
                 }),
@@ -1296,14 +1303,104 @@ impl McpServer {
                         .with_baseline_paths(baseline_paths)
                 }
             }
-            "blast_radius" | "impact" => {
+            "blast_radius" | "impact" => 'impact: {
+                let tests_only = match arguments.get("tests_only") {
+                    None => false,
+                    Some(Value::Bool(value)) => *value,
+                    Some(_) => break 'impact CallToolResult::error("tests_only must be a boolean"),
+                };
+                if tests_only {
+                    if [
+                        "symbol_name",
+                        "symbol",
+                        "name",
+                        "target",
+                        "symbol_id",
+                        "file",
+                        "file_path",
+                        "path",
+                    ]
+                    .iter()
+                    .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()))
+                    {
+                        break 'impact CallToolResult::error(
+                            "tests_only cannot be combined with a symbol, symbol_id, or file selector",
+                        );
+                    }
+                    match arguments.get("include_low_signal") {
+                        None => {}
+                        Some(Value::Bool(false)) => {}
+                        Some(Value::Bool(true)) => {
+                            break 'impact CallToolResult::error(
+                                "tests_only cannot be combined with include_low_signal=true",
+                            );
+                        }
+                        Some(_) => {
+                            break 'impact CallToolResult::error(
+                                "include_low_signal must be a boolean when tests_only is true",
+                            );
+                        }
+                    }
+                    let depth = match arguments
+                        .get("depth")
+                        .or_else(|| arguments.get("max_depth"))
+                    {
+                        None => 2,
+                        Some(Value::Number(value)) => {
+                            match value.as_u64().and_then(|depth| usize::try_from(depth).ok()) {
+                                Some(depth) => depth,
+                                None => {
+                                    break 'impact CallToolResult::error(
+                                        "depth must be a nonnegative integer representable on this platform",
+                                    );
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            break 'impact CallToolResult::error(
+                                "depth must be a nonnegative integer representable on this platform",
+                            );
+                        }
+                    };
+                    let (limit, offset, _) = match result_page(arguments, 3) {
+                        Ok(page) => page,
+                        Err(error) => break 'impact error,
+                    };
+                    break 'impact match code_kb_core::test_selection::select_with_previous(
+                        &self.workspace,
+                        &conn,
+                        depth,
+                        offset,
+                        limit,
+                        &mut self.previous_files,
+                    ) {
+                        Ok(report) => {
+                            let baseline_paths = report
+                                .tests
+                                .iter()
+                                .chain(&report.without_command)
+                                .map(|test| test.path.clone())
+                                .collect();
+                            let logical_count = report
+                                .tests
+                                .len()
+                                .saturating_add(report.without_command.len());
+                            CallToolResult::text(code_kb_core::formatters::format_test_selection(
+                                &report,
+                            ))
+                            .with_logical_result_count(logical_count)
+                            .with_baseline_paths(baseline_paths)
+                        }
+                        Err(error) => CallToolResult::error(error.to_string()),
+                    };
+                }
                 let has_selector = ["symbol_name", "symbol", "name", "target", "symbol_id"]
                     .iter()
                     .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()));
                 let selector = if has_selector {
                     match Self::selector(arguments) {
                         Ok(selector) => Some(selector),
-                        Err(error) => return CallToolResult::error(error),
+                        Err(error) => break 'impact CallToolResult::error(error),
                     }
                 } else {
                     None
@@ -1320,7 +1417,7 @@ impl McpServer {
                     .unwrap_or(2) as usize;
                 let (limit, offset, page_end) = match result_page(arguments, 20) {
                     Ok(page) => page,
-                    Err(error) => return error,
+                    Err(error) => break 'impact error,
                 };
                 let include_low_signal = arguments
                     .get("include_low_signal")
@@ -1545,6 +1642,7 @@ mod prepare_tests {
             panic!("controlled preparation panic")
         });
         let mut server = McpServer {
+            previous_files: Default::default(),
             workspace,
             db_path,
             explicit_db: None,
@@ -1711,6 +1809,7 @@ mod tests {
         drop(conn);
 
         let mut server = McpServer {
+            previous_files: Default::default(),
             launch_root: workspace.canonical_root.clone(),
             workspace,
             db_path,

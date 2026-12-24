@@ -678,7 +678,11 @@ fn render_symbol_skeleton(
 
     let children = children_map.get(&Some(sym.symbol_id.clone()));
 
-    let spans_multiple_lines = sym.end_line > sym.start_line;
+    let expands_as_block = if sym.language == "csharp" && sym.kind == "namespace" {
+        sym.body_start_line.is_some()
+    } else {
+        sym.end_line > sym.start_line
+    };
     let css_rule_has_custom_property = sym.language == "css"
         && sym.kind == "property"
         && children.is_some_and(|list| {
@@ -692,7 +696,7 @@ fn render_symbol_skeleton(
             list.iter()
                 .any(|child| is_skeleton_row_shown(child, Some(sym)))
         })
-        && (spans_multiple_lines || sym.kind == "enum" || css_rule_has_custom_property)
+        && (expands_as_block || sym.kind == "enum" || css_rule_has_custom_property)
     {
         let raw_sig = sym.signature.as_deref().unwrap_or(&sym.name);
         let sig = container_signature(raw_sig, sym);
@@ -3362,6 +3366,87 @@ fn open_ends_text(open_ends: &[OpenEnd], page: Option<(usize, usize)>) -> String
     }
     out.push('\n');
     out
+}
+
+/// Render the same ordered page as the diff selector's JSON report.
+pub fn format_test_selection(report: &crate::test_selection::SelectionReport) -> String {
+    if report.clean {
+        return "No uncommitted changes.".into();
+    }
+    let safe = |text: &str| {
+        text.chars()
+            .map(|c| if c.is_control() || c == '`' { '�' } else { c })
+            .collect::<String>()
+    };
+    let mut lines = vec![format!(
+        "{} specific commands, {} test locations without a command.",
+        report.tests_found, report.without_command_found
+    )];
+    for (label, rows, count) in [
+        ("Tests to try", &report.tests, report.tests_found),
+        (
+            "Without a specific command",
+            &report.without_command,
+            report.without_command_found,
+        ),
+    ] {
+        if count == 0 {
+            continue;
+        }
+        if !rows.is_empty() {
+            lines.push(format!("### {label}"));
+        }
+        for (i, t) in rows.iter().enumerate() {
+            let mut locations = t
+                .changes
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{}:{}{}",
+                        safe(&c.path),
+                        c.line,
+                        if c.side == "head" { " (HEAD)" } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>();
+            if t.changes_omitted > 0 {
+                locations.push(format!("{} more edits", t.changes_omitted));
+            }
+            let edits = if locations.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", locations.join(", "))
+            };
+            lines.push(format!(
+                "{}. {} ({}:{}) — {}{}",
+                report.offset + i + 1,
+                safe(&t.name),
+                safe(&t.path),
+                t.line,
+                t.reason,
+                edits
+            ));
+            if let Some(cmd) = &t.command {
+                lines.push(format!("   {cmd}"));
+            }
+        }
+        if rows.len() < count {
+            let remain = count.saturating_sub(report.offset.saturating_add(rows.len()));
+            lines.push(format!(
+                "{label} — {} shown, {remain} more after this page.",
+                rows.len()
+            ));
+        }
+    }
+    lines.extend(report.limits.iter().map(|s| format!("Limit — {s}")));
+    for suite in &report.broader_commands {
+        lines.push(format!(
+            "Broader check for {} — {}",
+            suite.paths.join(", "),
+            suite.command
+        ));
+    }
+    lines.join("\n")
 }
 
 /// Format blast radius and likely test targets into token-dense markdown.

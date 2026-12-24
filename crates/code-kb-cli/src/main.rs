@@ -265,15 +265,18 @@ pub struct BlastRadiusArgs {
     /// Maximum relationship hops (default: 2, at most 5).
     #[arg(long, short = 'd', default_value_t = 2)]
     pub depth: usize,
-    /// Maximum results to return, 0-200 (default: 20).
-    #[arg(long, short = 'l', default_value_t = 20, value_parser = parse_result_limit)]
-    pub limit: usize,
+    /// Maximum results to return, 0-200 (default: 20; tests-only default: 3).
+    #[arg(long, short = 'l', value_parser = parse_result_limit)]
+    pub limit: Option<usize>,
     /// Text page offset per section; keep the same root/filter and restart after index changes. Discovery stops at 200 rows.
     #[arg(long, default_value_t = 0)]
     pub offset: usize,
     /// Include low-signal import, variable, parameter, field, property, module, and namespace rows.
     #[arg(long)]
     pub include_low_signal: bool,
+    /// Show runnable tests and commandless test locations for the current diff.
+    #[arg(long)]
+    pub tests_only: bool,
 }
 
 #[derive(Debug, Args)]
@@ -859,7 +862,34 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::BlastRadius(args) | Command::Impact(args) => {
-            let page_end = queries::validate_result_page(args.offset, args.limit)?;
+            let limit = args.limit.unwrap_or(if args.tests_only { 3 } else { 20 });
+            let page_end = queries::validate_result_page(args.offset, limit)?;
+            if args.tests_only {
+                if args.symbol.is_some() || args.symbol_id.is_some() || args.file.is_some() {
+                    anyhow::bail!(
+                        "--tests-only cannot be combined with a symbol, --symbol-id, or --file selector"
+                    );
+                }
+                if args.include_low_signal {
+                    anyhow::bail!("--tests-only cannot be combined with --include-low-signal");
+                }
+                let report = code_kb_core::test_selection::select_diff_tests(
+                    &workspace,
+                    &conn,
+                    args.depth,
+                    args.offset,
+                    limit,
+                )?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print!(
+                        "{}",
+                        code_kb_core::formatters::format_test_selection(&report)
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             if args.symbol.is_some() && args.symbol_id.is_some() {
                 anyhow::bail!("Specify only one of symbol or --symbol-id");
             }
@@ -871,11 +901,11 @@ fn main() -> anyhow::Result<ExitCode> {
                 )?),
             };
             let query_limit = if cli.json {
-                args.limit
+                limit
             } else {
                 page_end.min(queries::MAX_RESULT_LIMIT)
             };
-            if !cli.json && args.limit == 0 {
+            if !cli.json && limit == 0 {
                 print!("{ZERO_LIMIT_NOTICE}");
                 return Ok(ExitCode::SUCCESS);
             }
@@ -898,7 +928,7 @@ fn main() -> anyhow::Result<ExitCode> {
                         &workspace.root,
                         &result,
                         args.offset,
-                        args.limit,
+                        limit,
                         args.include_low_signal,
                     )
                 );

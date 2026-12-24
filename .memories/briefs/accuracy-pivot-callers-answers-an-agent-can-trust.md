@@ -1,9 +1,9 @@
 ---
 id: accuracy-pivot-callers-answers-an-agent-can-trust
 title: "Accuracy pivot: callers answers an agent can trust"
-status: active
+status: archived
 created: 2026-10-17T17:10:13.294Z
-updated: 2026-10-28T16:52:06.908Z
+updated: 2026-12-21T20:47:37.524Z
 tags:
   - project-direction
   - accuracy

@@ -2276,6 +2276,26 @@ fn a_removed_go_method_does_not_list_a_caller_that_another_type_with_the_name_ca
     let text = text_of(&repo);
     assert_has(&text, "method `Point.Norm` (geom/geom.go): removed");
     assert_lacks(&text, "UsesOther");
+    assert_has(&text, "Not in your diff, proven (1):");
+    assert_has(&text, "use/use.go:7  `UsesNorm`");
+    assert_lacks(&text, "Unresolved outside the diff:");
+}
+
+#[test]
+fn a_removed_go_method_keeps_an_unbound_receiver_unresolved() {
+    let repo = committed_repo(&[
+        ("go.mod", GO_MOD),
+        ("geom/geom.go", GO_POINT_WITH_NORM),
+        ("geom/other.go", GO_OTHER),
+        (
+            "use/use.go",
+            "package use\n\nimport \"fx/geom\"\n\nfunc UsesNorm(points []geom.Point) int {\n\treturn points[0].Norm(3)\n}\n",
+        ),
+    ]);
+    write(&repo.root, "geom/geom.go", GO_POINT_WITHOUT_NORM);
+    let text = text_of(&repo);
+    assert_has(&text, "method `Point.Norm` (geom/geom.go): removed");
+    assert_lacks(&text, "Not in your diff, proven");
     assert_has(&text, "Unresolved outside the diff:");
 }
 

@@ -26,6 +26,15 @@ The no-typed mode must preserve legacy qualified-module, import, and path matchi
 
 A positive walk level computes the owner of each pending call that can reach its frontier once (`pending_receiver_chain_owners`), with the same owner query, and binds the map. The callee page and the callee signatures of context do the same for the calls of their source (`receiver_chain_owner_map`). With the owner query inline, SQLite ran it once for each read of the owner walk: one level over the nlohmann `json.hpp` file took more than 5 minutes, and with the map it takes under 6 s with the same steps. A NULL owner gives the target status NULL or 0, never 1, so a bound owner skips the status query when the map has no owner for the call: the callees of a Razor `ExecuteAsync` in aspnetcore went from 44 s to 2.5 s with the same rows.
 
+### Empty owner maps
+
+The walk still computes the full owner map after a positive probe.
+When that map is empty, no typed chain can prove a target.
+Keep the guard that prevents a single receiver from matching a longer chain.
+Omit the recursive ancestry query from that statement only.
+Use the same rule when checking open ends. A later level checks its own map.
+A nonempty map still needs the full ancestry query.
+
 ## Related-type statement lifetime
 
 Context prepares the shared type-owner query lazily on its first fact and reuses that statement for the remaining bounded fact stream. The statement is dropped when the context operation ends. A separate connection or global statement cache is unnecessary.
@@ -37,3 +46,27 @@ Context prepares the shared type-owner query lazily on its first fact and reuses
 ## Future agents
 
 Preserve reference/impact agreement, nullable evidence, absent targets, overload aggregation, mixed plain/nested chunks, and legacy-schema fallback. Measure SQL preparation separately from execution when changing this boundary. Generic declaration evidence must come from indexed metadata or bounded declaration recognition; missing facts must not turn a type parameter into a same-named project class.
+
+### Prepared statements in test selection
+
+A selection request can run several caller walks and reference reports on one read connection.
+Reuse the compiled SQLite statements for the walk, receiver owners and reference checks on that connection.
+SQLite clears the bindings before reuse. Each execution supplies the current evidence and target.
+The connection closes at the end of the request. The server keeps no connection across calls.
+
+For indexed targets, the resolver decides type and member claims. The query still supplies their evidence.
+SQLite filters other misses before it computes evidence. Removed targets need the claim condition for type and member sites too.
+Internal impact reports keep test identities and defer runner commands to final test selection.
+Full reference and context reports still build their normal sections.
+
+### Shared receiver query and caller targets
+
+The caller walk selects pending row IDs for the current symbols and their constructor parents.
+It submits up to 200 IDs at a time to the same prepared owner query as the report.
+The report keeps its own chunk limit, file language fallback and import filter.
+The walk uses only the caller language and drops unknown owners from its lookup.
+The two paths share compiled SQL. Each supplies its own row IDs and reads its own results.
+
+The walk groups direct targets and constructor parents before it checks pending calls.
+Each row keeps the original symbol, depth and path through the constructor.
+This lets SQLite compile the pending call condition once per walk statement.

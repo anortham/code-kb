@@ -20,6 +20,7 @@ pub mod slicer;
 pub mod sync;
 pub mod telemetry;
 pub mod test_commands;
+pub mod test_selection;
 pub mod text_scan;
 pub mod watcher;
 pub mod workspace;

@@ -114,3 +114,45 @@ fn without_timing(report: &ReferenceReport) -> serde_json::Value {
     value["text_scan"]["elapsed_ms"] = serde_json::Value::Null;
     value
 }
+
+#[test]
+fn diff_selection_maps_the_same_tests_while_the_index_changes() {
+    let (_temp, workspace, db) = scanned_repo();
+    let root = &workspace.root;
+    fs::write(root.join("app/core.py"), "def target():\n    return 0\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "app", "tests"],
+        &["commit", "-qm", "base"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(root)
+                .args([
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false"
+                ])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::write(root.join("app/core.py"), FILES[0].1).unwrap();
+    let conn = open_read_only(&db).unwrap();
+    let select =
+        || code_kb_core::test_selection::select_diff_tests(&workspace, &conn, 2, 0, 3).unwrap();
+    let before = select();
+    assert_eq!(before.tests.len(), 1, "{before:#?}");
+    let deleted = delete_callers_once_the_next_answer_starts(&conn, &db);
+    let during = select();
+    assert!(deleted.load(Ordering::SeqCst));
+    assert_eq!(before, during);
+    assert_eq!(select().tests_found, 0);
+}

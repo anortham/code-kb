@@ -303,7 +303,16 @@ test: pytest does not collect it, and julie names a Go `t.Run` closure by its la
 `go test -run` cannot select alone. A helper folds into the test around it. A class defined
 inside a function is part of that function, so its tests and its other methods fold into the
 function. Setup, teardown, and fixture members are not tests,
-and neither are helpers inside them or the target itself. `CommandFinder` in
+and neither are helpers inside them or the target itself.
+
+For an uncommitted diff, `blast-radius --tests-only` and `blast_radius(tests_only=true)`
+show up to three specific commands and three other test locations by default. The selector
+checks that a genuine test starts at the reported path and line. A helper cannot stand in
+for an enclosing test. Multiple tests at one location, duplicate
+commands, and known suite-wide commands stay commandless. It checks same-name command collisions
+against current test definitions even when they did not use the edited symbol. For .NET, it
+requires one nearest test project, uses the full namespace, nested type, and method name, and
+checks method-name prefixes within that project before returning a substring filter. `CommandFinder` in
 `test_commands.rs` builds the command from marker files under the project root. It reads each
 folder once, never looks above the root, and returns no command for an unknown language or
 runner. A command runs from the project root. When its marker file is in a folder below the
@@ -350,8 +359,10 @@ compiles it and runs nothing). JavaScript and TypeScript follow the nearest `pac
 `npx vitest run path -t "name"`, `npx jest --runTestsByPath path -t "name"`, or
 `npx mocha path --fgrep "name"`, `node --test` in `scripts.test` gives
 `node --test-name-pattern "^name$" path` (the anchors stop `plain one` from also running
-`plain one more`), and anything else gives no command; `path` is
-relative to that folder. `jest` reads a bare path as a regular expression and `node --test`
+`plain one more`). The path is relative to that folder.
+For a top-level `test(...)`, an indexed `node:test` import can also supply this focused command.
+The nearest package must be valid and have no competing runner or custom test script.
+A shadowed binding or an earlier write prevents inference. The import alone cannot select a broader suite. `jest` reads a bare path as a regular expression and `node --test`
 reads it as a glob, so a path with `( ) [ ] + $` or `{ } * ? !` could run 0 tests;
 `--runTestsByPath` and running the file itself avoid that. Java, Kotlin, and Scala are
 `mvn test -Dtest=pkg.Class#name` under a `pom.xml`, `./gradlew test --tests 'Class.name'` under

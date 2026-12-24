@@ -1,0 +1,53 @@
+{
+  "color-package": {
+    "affected": [
+      ".::.::TestPalette"
+    ],
+    "controls": [
+      ".::.::TestYCbCrRoundtrip",
+      ".::.::TestYCbCrToRGBConsistency",
+      ".::.::TestYCbCrGray",
+      ".::.::TestNYCbCrAAlpha",
+      ".::.::TestNYCbCrAYCbCr",
+      ".::.::TestCMYKRoundtrip",
+      ".::.::TestCMYKToRGBConsistency",
+      ".::.::TestCMYKGray",
+      ".::.::TestSqDiff"
+    ],
+    "runner": "go",
+    "variants": {
+      "base": {
+        "color.go": "03511ed250d0b4dd20605d5dc3465164e559033a6ff7e5cd8ac89d2e19c3ab6c",
+        "color_test.go": "4fa5c780c95726fe17f14764781c9cdc842737a84f8a670fdbf93b7afc3ef63c",
+        "fees.go": "0b6e4e90ad4b4043435138981a7747e0acf90fc7dc09a2acc60decebaff7a973",
+        "go.mod": "1d19bea4c4d2c8ee1403bdfa6a1d8a3a49da36e7045f34007f895202d5f6d7ca",
+        "ycbcr.go": "7afc91f21cb8eb68027f54180a862137bdef26cfd59389ecb609c0f87923de0c",
+        "ycbcr_test.go": "7d2301df7f12a6e9977be6a196e258c8e71970400698721042ddf02bdbe380eb"
+      },
+      "fault": {
+        "color.go": "a4fdc4e4abcd78e88d3964a18e27bed60dc5883a1a681eb96d807b40d10065f9",
+        "color_test.go": "4fa5c780c95726fe17f14764781c9cdc842737a84f8a670fdbf93b7afc3ef63c",
+        "fees.go": "0b6e4e90ad4b4043435138981a7747e0acf90fc7dc09a2acc60decebaff7a973",
+        "go.mod": "1d19bea4c4d2c8ee1403bdfa6a1d8a3a49da36e7045f34007f895202d5f6d7ca",
+        "ycbcr.go": "7afc91f21cb8eb68027f54180a862137bdef26cfd59389ecb609c0f87923de0c",
+        "ycbcr_test.go": "7d2301df7f12a6e9977be6a196e258c8e71970400698721042ddf02bdbe380eb"
+      },
+      "unrelated": {
+        "color.go": "03511ed250d0b4dd20605d5dc3465164e559033a6ff7e5cd8ac89d2e19c3ab6c",
+        "color_test.go": "4fa5c780c95726fe17f14764781c9cdc842737a84f8a670fdbf93b7afc3ef63c",
+        "fees.go": "ec94a4552ecea2d0d8831e26dfe86013956153e1eb5952d2d5e95fe54719e24d",
+        "go.mod": "1d19bea4c4d2c8ee1403bdfa6a1d8a3a49da36e7045f34007f895202d5f6d7ca",
+        "ycbcr.go": "7afc91f21cb8eb68027f54180a862137bdef26cfd59389ecb609c0f87923de0c",
+        "ycbcr_test.go": "7d2301df7f12a6e9977be6a196e258c8e71970400698721042ddf02bdbe380eb"
+      },
+      "valid": {
+        "color.go": "7de9044f08abe8b0e3ee54260e88724f14ccedc0e78fafdee258705306708c1f",
+        "color_test.go": "4fa5c780c95726fe17f14764781c9cdc842737a84f8a670fdbf93b7afc3ef63c",
+        "fees.go": "0b6e4e90ad4b4043435138981a7747e0acf90fc7dc09a2acc60decebaff7a973",
+        "go.mod": "1d19bea4c4d2c8ee1403bdfa6a1d8a3a49da36e7045f34007f895202d5f6d7ca",
+        "ycbcr.go": "7afc91f21cb8eb68027f54180a862137bdef26cfd59389ecb609c0f87923de0c",
+        "ycbcr_test.go": "7d2301df7f12a6e9977be6a196e258c8e71970400698721042ddf02bdbe380eb"
+      }
+    }
+  }
+}
