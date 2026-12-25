@@ -512,6 +512,12 @@ pub struct ContextSlice {
     /// The tests of the impact walk that `tests` has no place for.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tests_left_out: usize,
+    /// The impact walk stopped at the 200-row ceiling, so `tests_left_out` is a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tests_left_out_cut: bool,
+    /// More tests use the target or hold its name than `tests` has places for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_related_tests: bool,
     #[serde(default)]
     pub open_ends: Vec<OpenEnd>,
     /// The markers that at least two thirds of the target's siblings carry.

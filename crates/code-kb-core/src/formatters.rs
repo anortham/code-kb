@@ -1301,9 +1301,20 @@ fn context_tests_section(slice: &ContextSlice) -> String {
     }
     if slice.tests_left_out > 0 {
         out.push_str(&format!(
-            "… {} more indirect {}; blast_radius lists them.\n",
+            "… {}{} more indirect {}; blast_radius lists them.\n",
+            if slice.tests_left_out_cut {
+                "at least "
+            } else {
+                ""
+            },
             slice.tests_left_out,
-            plural(slice.tests_left_out, "test")
+            plural(slice.tests_left_out, "test row")
+        ));
+    }
+    if slice.more_related_tests {
+        out.push_str(&format!(
+            "… more tests use or name `{}`; find_references lists its sites.\n",
+            slice.target_symbol.name
         ));
     }
     out.push('\n');
@@ -1553,8 +1564,8 @@ pub fn untied_callees_line(untied: usize) -> String {
         return String::new();
     }
     format!(
-        "Not listed: {untied} more {} that the index ties to no definition, such as a library call. Set include_external to list {}.\n",
-        plural(untied, "call"),
+        "Not listed: {untied} more {} that the index ties to no definition, such as a library call or a library base type. Set include_external to list {}.\n",
+        plural(untied, "use"),
         if untied == 1 { "it" } else { "them" }
     )
 }
@@ -3574,10 +3585,12 @@ fn format_blast_radius_with_page(
     if !test_rows.is_empty() {
         if paged {
             out.push_str(&format!(
-                "### Likely Tests to Run ({} rows shown at offset {}; {} rows found)\n",
+                "### Likely Tests to Run ({} {} shown at offset {}; {} {} found)\n",
                 test_rows.len(),
+                plural(test_rows.len(), "row"),
                 offset,
-                result.likely_tests_found
+                result.likely_tests_found,
+                plural(result.likely_tests_found, "row")
             ));
         } else {
             out.push_str(&format!(
@@ -3623,8 +3636,10 @@ fn format_blast_radius_with_page(
         out.push('\n');
     } else if paged && result.likely_tests_found > 0 {
         out.push_str(&format!(
-            "### Likely Tests to Run (0 rows shown at offset {}; {} rows found)\nNo tests at this offset.\n\n",
-            offset, result.likely_tests_found
+            "### Likely Tests to Run (0 rows shown at offset {}; {} {} found)\nNo tests at this offset.\n\n",
+            offset,
+            result.likely_tests_found,
+            plural(result.likely_tests_found, "row")
         ));
     } else if result.likely_tests_truncated
         || result.traversal_ceiling_reached
@@ -5404,6 +5419,8 @@ mod tests {
             callers: Some(ContextCallers::default()),
             tests: Vec::new(),
             tests_left_out: 0,
+            tests_left_out_cut: false,
+            more_related_tests: false,
             open_ends: Vec::new(),
             conventions: Vec::new(),
         }

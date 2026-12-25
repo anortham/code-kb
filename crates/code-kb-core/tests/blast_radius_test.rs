@@ -2452,3 +2452,99 @@ fn a_module_object_reaches_its_importing_test_only_at_the_constructor_depth() {
     assert!(deep.likely_tests[1].reason.contains("module initializer"));
     assert_eq!(impact(3, 1).likely_tests, deep.likely_tests[..1]);
 }
+
+#[test]
+fn low_signal_rows_never_remove_a_test_from_the_answer() {
+    let (_temp, workspace, conn) = scanned(&[
+        (
+            "src/app/core.py",
+            "class App:\n    def __init__(self, name):\n        self.name = name\n",
+        ),
+        (
+            "tests/apps/one.py",
+            "from app.core import App\n\ntestapp = App(\"one\")\n",
+        ),
+        (
+            "tests/test_core.py",
+            "from app.core import App\n\n\ndef test_kind(thing):\n    assert isinstance(thing, App)\n\n\ndef test_name():\n    assert App(\"two\").name == \"two\"\n",
+        ),
+    ]);
+    let tests = |include_low_signal| -> Vec<String> {
+        let mut names: Vec<String> = code_kb_core::ops::blast_radius_selected_op_with_options(
+            &workspace,
+            None,
+            &conn,
+            Some(code_kb_core::ops::SymbolSelector::Name("App".to_string())),
+            None,
+            2,
+            20,
+            include_low_signal,
+        )
+        .unwrap()
+        .likely_tests
+        .into_iter()
+        .map(|test| test.name)
+        .collect();
+        names.sort();
+        names
+    };
+
+    assert_eq!(tests(false), ["test_kind", "test_name"]);
+    assert_eq!(tests(true), tests(false));
+}
+
+#[test]
+fn a_test_that_only_extends_the_target_joins_a_walk_with_a_caller_and_a_test() {
+    let (_temp, workspace, conn) = scanned(&[
+        (
+            "src/app/views.py",
+            "class View:\n    pass\n\n\ndef build():\n    return View()\n",
+        ),
+        (
+            "tests/test_views.py",
+            "from app.views import View, build\n\n\ndef test_build():\n    assert build()\n\n\ndef test_subclass():\n    class Index(View):\n        pass\n\n    assert Index\n",
+        ),
+    ]);
+
+    let result = blast_radius_op(&workspace, &conn, Some("View"), None, 2, 20).unwrap();
+
+    let names: Vec<&str> = result
+        .likely_tests
+        .iter()
+        .map(|test| test.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["test_subclass", "test_build"],
+        "{}",
+        format_blast_radius(&result)
+    );
+}
+
+#[test]
+fn a_test_that_only_the_report_ties_leads_a_walk_that_stops_at_the_ceiling() {
+    let indirect: String = (0..230)
+        .map(|index| format!("def test_case_{index}():\n    assert outer() is None\n\n\n"))
+        .collect();
+    let (_temp, workspace, conn) = scanned(&[
+        (
+            "src/app/core.py",
+            "class Core:\n    def inner(self):\n        return None\n\n\ndef outer():\n    return Core().inner()\n",
+        ),
+        (
+            "tests/test_a.py",
+            &format!("from app.core import outer\n\n\n{indirect}"),
+        ),
+        (
+            "tests/test_z.py",
+            "def test_passed(thing):\n    assert thing.inner() is None\n",
+        ),
+    ]);
+
+    let result = blast_radius_op(&workspace, &conn, Some("inner"), None, 2, 20).unwrap();
+
+    assert_eq!(result.likely_tests[0].name, "test_passed");
+    assert_eq!(result.likely_tests.len(), 20);
+    assert!(result.traversal_ceiling_reached);
+    assert!(result.likely_tests_truncated);
+}
