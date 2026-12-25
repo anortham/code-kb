@@ -798,11 +798,66 @@ pub(crate) struct OverloadSet {
     members: Vec<Member>,
     /// The C# reference types among the parameter types ([`csharp_reference_types`]).
     references: HashSet<String>,
-    names: TypeNames,
+    names: Rc<TypeNames>,
     /// The name a call of the overloads writes: the method, or the class of a constructor.
     called: String,
     root: PathBuf,
     sources: RefCell<HashMap<String, Option<Rc<String>>>>,
+}
+
+/// What the overload sets of one project share, so that many sets read the namespaces and imports
+/// of the project once and prepare the large judge query once.
+struct ProjectReads<'c> {
+    conn: &'c Connection,
+    root: &'c Path,
+    names: HashMap<&'static str, Rc<TypeNames>>,
+    accounting: Option<Accounting<'c>>,
+    /// The answers of [`sections::inherited_methods`], which the overloads of a type share.
+    inherited: HashMap<InheritedKey, Option<Rc<Vec<Symbol>>>>,
+}
+
+/// The type that holds a method, the name of the method, and its visibility.
+type InheritedKey = (Option<String>, String, Option<String>);
+
+impl<'c> ProjectReads<'c> {
+    fn new(conn: &'c Connection, root: &'c Path) -> Self {
+        Self {
+            conn,
+            root,
+            names: HashMap::new(),
+            accounting: None,
+            inherited: HashMap::new(),
+        }
+    }
+
+    fn type_names(&mut self, language: &'static str) -> Rc<TypeNames> {
+        Rc::clone(
+            self.names
+                .entry(language)
+                .or_insert_with(|| Rc::new(TypeNames::new(language, self.root))),
+        )
+    }
+
+    fn inherited_methods(
+        &mut self,
+        method: &Symbol,
+    ) -> Result<Option<Rc<Vec<Symbol>>>, QueryError> {
+        let key = (
+            method.parent_symbol_id.clone(),
+            method.name.clone(),
+            method.visibility.clone(),
+        );
+        if let Some(known) = self.inherited.get(&key) {
+            return Ok(known.clone());
+        }
+        let accounting = self
+            .accounting
+            .get_or_insert_with(|| Accounting::new(self.conn, self.root, ACCOUNTING_TIME_LIMIT));
+        accounting.restart_clock(ACCOUNTING_TIME_LIMIT);
+        let inherited = sections::inherited_methods(accounting, method)?.map(Rc::new);
+        self.inherited.insert(key, inherited.clone());
+        Ok(inherited)
+    }
 }
 
 impl OverloadSet {
@@ -813,6 +868,11 @@ impl OverloadSet {
         root: &Path,
         target: &Symbol,
     ) -> Result<Option<Self>, QueryError> {
+        Self::read(&mut ProjectReads::new(conn, root), target)
+    }
+
+    fn read(reads: &mut ProjectReads<'_>, target: &Symbol) -> Result<Option<Self>, QueryError> {
+        let (conn, root) = (reads.conn, reads.root);
         let Some(rules) = Rules::of(&target.language) else {
             return Ok(None);
         };
@@ -844,7 +904,7 @@ impl OverloadSet {
         }
         let mut members = Vec::new();
         for symbol in group.iter().chain(primary.iter()) {
-            members.push(member(conn, root, rules, symbol, constructing)?);
+            members.push(member(reads, rules, symbol, constructing)?);
         }
         if unlisted {
             members.push(Member {
@@ -890,7 +950,7 @@ impl OverloadSet {
             rules,
             members,
             references,
-            names: TypeNames::new(rules.language(), root),
+            names: reads.type_names(rules.language()),
             called,
             root: root.to_path_buf(),
             sources: RefCell::new(HashMap::new()),
@@ -1393,12 +1453,12 @@ fn has_primary_constructor(class: &Symbol) -> bool {
 }
 
 fn member(
-    conn: &Connection,
-    root: &Path,
+    reads: &mut ProjectReads<'_>,
     rules: Rules,
     symbol: &Symbol,
     constructing: bool,
 ) -> Result<Member, QueryError> {
+    let (conn, root) = (reads.conn, reads.root);
     let shape = arity::definition_shape(conn, root, symbol, constructing, None)?;
     let Some(shape) = shape else {
         return Ok(Member {
@@ -1462,18 +1522,15 @@ fn member(
         symbol.name.clone()
     };
     let (arity, inherits) = match symbol.kind.as_str() {
-        "method" => {
-            let mut accounting = Accounting::new(conn, root, ACCOUNTING_TIME_LIMIT);
-            match sections::inherited_methods(&mut accounting, symbol)? {
-                Some(inherited) if inherited.is_empty() => (Some(shape.arity), false),
-                Some(inherited) => {
-                    let mut group = vec![symbol.clone()];
-                    group.extend(inherited);
-                    (arity::group_arity(conn, root, &group, constructing)?, true)
-                }
-                None => (None, true),
+        "method" => match reads.inherited_methods(symbol)? {
+            Some(inherited) if inherited.is_empty() => (Some(shape.arity), false),
+            Some(inherited) => {
+                let mut group = vec![symbol.clone()];
+                group.extend(inherited.iter().cloned());
+                (arity::group_arity(conn, root, &group, constructing)?, true)
             }
-        }
+            None => (None, true),
+        },
         _ => (Some(shape.arity), false),
     };
     Ok(Member {
@@ -1558,34 +1615,24 @@ fn parameter(
 /// caller to an overload stays unless every call of the name in the caller binds only other
 /// overloads.
 pub(crate) struct OverloadSteps<'c> {
-    conn: &'c Connection,
-    root: PathBuf,
+    reads: ProjectReads<'c>,
     sets: HashMap<String, Option<Rc<(OverloadSet, String)>>>,
     enabled: bool,
 }
 
 const CALLER_ARGUMENTS_SQL: &str = "SELECT metadata_json, path, start_line, start_column
      FROM identifiers
-     WHERE containing_symbol_id = ?1 AND name = ?2 AND kind = 'call'";
+     WHERE containing_symbol_id = ?1 AND +name = ?2 AND +kind = 'call'";
 const CALLER_PENDING_CALLS_SQL: &str = "SELECT COUNT(*) FROM pending_relationships
      WHERE from_symbol_id = ?1 AND target_terminal_name = ?2 AND kind = 'calls'";
 const CALLER_RELATIONSHIP_CALLS_SQL: &str = "SELECT COUNT(*) FROM relationships r
      JOIN symbols t ON t.symbol_id = r.to_symbol_id
-     WHERE r.from_symbol_id = ?1 AND t.name = ?2 AND r.kind = 'calls'";
+     WHERE r.from_symbol_id = ?1 AND t.name = ?2 AND +r.kind = 'calls'";
 
 impl<'c> OverloadSteps<'c> {
-    pub(crate) fn new(conn: &'c Connection) -> Self {
-        let root = conn
-            .query_row(
-                "SELECT value FROM artifact_metadata WHERE key = 'root_path'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .map(PathBuf::from)
-            .unwrap_or_default();
+    pub(crate) fn new(conn: &'c Connection, root: &'c Path) -> Self {
         Self {
-            conn,
-            root,
+            reads: ProjectReads::new(conn, root),
             sets: HashMap::new(),
             enabled: crate::queries::has_column(conn, "identifiers", "metadata_json"),
         }
@@ -1604,7 +1651,8 @@ impl<'c> OverloadSteps<'c> {
             return Ok(true);
         };
         let (set, name) = entry.as_ref();
-        let mut stmt = self.conn.prepare(CALLER_ARGUMENTS_SQL)?;
+        let conn = self.reads.conn;
+        let mut stmt = conn.prepare_cached(CALLER_ARGUMENTS_SQL)?;
         let calls: Vec<(Option<String>, String, i64, i64)> = stmt
             .query_map(params![caller, name], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -1613,13 +1661,11 @@ impl<'c> OverloadSteps<'c> {
         if calls.is_empty() {
             return Ok(true);
         }
-        let rows: i64 = self
-            .conn
-            .prepare(CALLER_PENDING_CALLS_SQL)?
+        let rows: i64 = conn
+            .prepare_cached(CALLER_PENDING_CALLS_SQL)?
             .query_row(params![caller, name], |row| row.get::<_, i64>(0))?
-            + self
-                .conn
-                .prepare(CALLER_RELATIONSHIP_CALLS_SQL)?
+            + conn
+                .prepare_cached(CALLER_RELATIONSHIP_CALLS_SQL)?
                 .query_row(params![caller, name], |row| row.get::<_, i64>(0))?;
         if rows > calls.len() as i64 {
             return Ok(true);
@@ -1630,7 +1676,7 @@ impl<'c> OverloadSteps<'c> {
                 .and_then(ArgumentFacts::from_metadata)
                 .is_none_or(|args| {
                     let call = Call {
-                        conn: self.conn,
+                        conn,
                         args: &args,
                         path,
                         caller: Some(caller),
@@ -1648,11 +1694,11 @@ impl<'c> OverloadSteps<'c> {
         if let Some(entry) = self.sets.get(origin) {
             return Ok(entry.clone());
         }
-        let entry = match crate::queries::get_symbol_by_id(self.conn, origin)? {
-            Some(symbol) => match OverloadSet::of(self.conn, &self.root, &symbol)? {
+        let entry = match crate::queries::get_symbol_by_id(self.reads.conn, origin)? {
+            Some(symbol) => match OverloadSet::read(&mut self.reads, &symbol)? {
                 Some(set) => {
                     let name = if symbol.kind == "constructor" {
-                        constructed_name(self.conn, &symbol)?
+                        constructed_name(self.reads.conn, &symbol)?
                     } else {
                         symbol.name.clone()
                     };

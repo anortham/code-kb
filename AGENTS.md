@@ -171,11 +171,15 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   are executed as direct, indexed SQLite queries with `open_read_only`.
 - The search index is two FTS5 tables over `symbols`: `symbols_fts` for words and `symbol_names_tri`
   for name substrings. `ensure_fts_index` migrates both in one transaction, guarded by the `fts_rule`
-  marker; a failed migration is reported by the first tool call and retried on the next start.
+  marker; a failed migration is reported by the first tool call and retried on the next start. Their
+  triggers find the locals of a changed symbol through `parent_symbol_id`, not through all
+  variables of the file. An index with the older triggers gets the new ones on the next start,
+  without a rebuild of the tables.
 - Startup also creates `idx_type_facts_resolved_symbol` over `type_facts(resolved_type, symbol_id)`,
   `idx_pending_name_site` over `pending_relationships(target_terminal_name, path, start_line)`,
-  and `idx_symbols_import_path_name` over `symbols(path, name)` for rows with `kind = 'import'`.
-  These bound receiver-type, duplicate-reference, and import-binding lookups. Existing indexes
+  `idx_symbols_import_path_name` over `symbols(path, name)` for rows with `kind = 'import'`, and
+  `idx_identifiers_member_receiver` over the receiver of each `member_access` identifier.
+  These bound receiver-type, duplicate-reference, import-binding, and member-read lookups. Existing indexes
   gain them without rebuilding FTS; SQLite maintains them during file updates.
 - julie leaves `parent_symbol_id` empty on a Rust method whose `impl` block is in another file
   than its type, and names the type as `impl_type_name` in `metadata_json`. `link_impl_owners`

@@ -716,6 +716,31 @@ fn context_slice_and_blast_radius_classify_unflagged_test_paths_the_same() {
 }
 
 #[test]
+fn a_context_with_external_calls_resolves_a_receiver_chain() {
+    let temp_dir = safe_tempdir();
+    let root = temp_dir.path().to_path_buf();
+    fs::write(
+        root.join("cars.py"),
+        "class Engine:\n    def run(self):\n        return 1\n\n\nclass Car:\n    engine: Engine\n\n\nclass Garage:\n    car: Car\n\n\ndef start(garage: Garage):\n    garage.car.engine.run()\n    print('done')\n",
+    )
+    .unwrap();
+    let ws = Workspace::new(root.clone());
+    let db_path = root.join("test.db");
+    scan_workspace(&ws, &db_path, true).unwrap();
+    let conn = open_read_only(&db_path).unwrap();
+
+    let slice = get_context_slice_op(&ws, &db_path, &conn, "start", None, true).unwrap();
+
+    for callee in ["run", "print"] {
+        assert!(
+            slice.callee_signatures.iter().any(|s| s.contains(callee)),
+            "{:?}",
+            slice.callee_signatures
+        );
+    }
+}
+
+#[test]
 fn test_context_slice_include_external() {
     let _extract_bin =
         find_julie_extract_binary().expect("julie-extract binary must be present for tests");

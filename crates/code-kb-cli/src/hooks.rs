@@ -131,10 +131,6 @@ fn stop_decision(payload: &Value, event: &str) -> Option<String> {
         return None;
     }
     let db_path = existing_index(&workspace)?;
-    if index_written_by_other_extractor(&db_path, &installed_extractor_version()) {
-        return None;
-    }
-    ensure_fts_index_path(&db_path).ok()?;
     let conn = open_read_only(&db_path).ok()?;
     let base = read_session(root, id).and_then(|state| state.base);
     let pending = edit_check_session_diff(&workspace, &conn, base.as_deref()).ok()?;
@@ -144,6 +140,10 @@ fn stop_decision(payload: &Value, event: &str) -> Option<String> {
     if state.has_seen(&hash) {
         return None;
     }
+    if index_written_by_other_extractor(&db_path, &installed_extractor_version()) {
+        return None;
+    }
+    ensure_fts_index_path(&db_path).ok()?;
     let check = pending
         .without_test_walk()
         .run(&workspace, &db_path, &conn)

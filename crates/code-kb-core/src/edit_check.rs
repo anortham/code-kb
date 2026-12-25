@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
 
-use crate::db::{DbError, ensure_fts_index_path, open_read_only};
+use crate::db::{DbError, normalize_extractor_facts_path, open_read_only};
 use crate::formatters::displayed_symbol_name;
 use crate::models::{
     CallingTest, ConstructionSite, LabeledSite, ReferenceReport, SiteAccess, SiteLabel, Symbol,
@@ -664,40 +664,6 @@ fn short(sha: &str) -> String {
     sha.chars().take(10).collect()
 }
 
-fn resolve_base(git: &Git, request: BaseRequest<'_>) -> Result<Base, EditCheckError> {
-    let named = |rev: &str, source: BaseSource, shown: String| {
-        let sha = (!rev.is_empty() && !rev.starts_with('-'))
-            .then(|| git.resolve(rev))
-            .transpose()?
-            .flatten()
-            .ok_or_else(|| EditCheckError::UnknownRevision(rev.to_string()))?;
-        Ok(Base {
-            diff_base: sha.clone(),
-            commit: Some(sha),
-            rev: shown,
-            source,
-        })
-    };
-    match request {
-        BaseRequest::Given(rev) => named(rev, BaseSource::Given, rev.to_string()),
-        BaseRequest::Session(rev) => named(rev, BaseSource::Session, short(rev)),
-        BaseRequest::Head => match git.resolve("HEAD")? {
-            Some(sha) => Ok(Base {
-                rev: short(&sha),
-                diff_base: sha.clone(),
-                commit: Some(sha),
-                source: BaseSource::Head,
-            }),
-            None => Ok(Base {
-                diff_base: git.empty_tree()?,
-                commit: None,
-                rev: "no commits".to_string(),
-                source: BaseSource::Head,
-            }),
-        },
-    }
-}
-
 /// A check up to its diff hash: the base, the changed files, and the hash of their content, with
 /// no scan of the base. A caller that remembers the hash of an earlier check can drop a repeat
 /// before [`PendingCheck::run`] pays for the scan and the report.
@@ -730,9 +696,19 @@ pub(crate) fn prepare(
 ) -> Result<PendingCheck, EditCheckError> {
     let started = Instant::now();
     let root = workspace.canonical_root.as_path();
-    let git = Git::open(root)?;
-    let base = resolve_base(&git, request)?;
-    let listed = git.changed_files(&base.diff_base)?;
+    let git::CheckInputs {
+        git,
+        base,
+        files: listed,
+    } = match request {
+        BaseRequest::Head => Git::check_inputs_for_head(root)?,
+        BaseRequest::Given(rev) => {
+            Git::check_inputs_for_rev(root, rev, BaseSource::Given, rev.to_string())?
+        }
+        BaseRequest::Session(rev) => {
+            Git::check_inputs_for_rev(root, rev, BaseSource::Session, short(rev))?
+        }
+    };
     let candidates = indexed_candidates(conn, root, listed)?;
     let (files, files_cut) = cap_files(candidates, limits.files);
     let diff_hash = diff_hash(root, &base, &files);
@@ -806,9 +782,19 @@ impl PendingCheck {
             return Ok(check);
         }
 
-        let hunks = git.new_side_hunks(&base.diff_base, &files)?;
-        refresh_files(workspace, db_path, conn, &files, &budget);
-        let Some(base_index) = BaseIndex::build(&git, workspace, &base, &files)? else {
+        let (hunks, base_index) = std::thread::scope(|scope| {
+            let hunks = scope.spawn(|| git.new_side_hunks(&base.diff_base, &files));
+            let base_index = scope.spawn(|| BaseIndex::build(&git, workspace, &base, &files));
+            refresh_files(workspace, db_path, conn, &files, &budget);
+            let hunks = hunks
+                .join()
+                .map_err(|_| EditCheckError::Git("could not read the changed lines".into()))??;
+            let base_index = base_index
+                .join()
+                .map_err(|_| EditCheckError::Git("could not build the base index".into()))??;
+            Ok::<_, EditCheckError>((hunks, base_index))
+        })?;
+        let Some(base_index) = base_index else {
             return Ok(check);
         };
         if budget.spent() {
@@ -1266,15 +1252,24 @@ impl BaseIndex {
             return Ok(None);
         };
         let tree = folder.path.join("tree");
+        let base_paths: Vec<&str> = files
+            .iter()
+            .filter(|file| is_plain_relative(&file.path))
+            .filter_map(|file| file.base_path.as_deref())
+            .collect();
+        let blobs = git.base_blobs(commit, &base_paths);
         let mut written = 0;
         for file in files {
             let Some(base_path) = file.base_path.as_deref() else {
                 continue;
             };
-            let Some(content) = git.base_blob(commit, base_path) else {
+            if !is_plain_relative(&file.path) {
+                continue;
+            }
+            let Some(content) = blobs.get(base_path) else {
                 continue;
             };
-            if content.iter().take(8000).any(|&byte| byte == 0) || !is_plain_relative(&file.path) {
+            if content.iter().take(8000).any(|&byte| byte == 0) {
                 continue;
             }
             let target = tree.join(&file.path);
@@ -1317,7 +1312,7 @@ impl BaseIndex {
                 if stderr.starts_with("partial") && db.exists() => {}
             Err(error) => return Err(error.into()),
         }
-        ensure_fts_index_path(&db)?;
+        normalize_extractor_facts_path(&db)?;
         Ok(Some(BaseIndex {
             conn: open_read_only(&db)?,
             tree,

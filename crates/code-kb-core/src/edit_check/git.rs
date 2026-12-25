@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use super::EditCheckError;
+use super::{Base, BaseSource, EditCheckError, short};
 
 /// New-side line ranges of each changed file, as inclusive `(first, last)` pairs.
 pub(super) type Hunks = HashMap<String, Vec<(usize, usize)>>;
@@ -51,6 +51,12 @@ pub(super) struct SelectionInputs {
     pub base: String,
     pub files: Vec<ChangedFile>,
     pub spans: Option<SelectionHunks>,
+}
+
+pub(super) struct CheckInputs {
+    pub git: Git,
+    pub base: Base,
+    pub files: Vec<ChangedFile>,
 }
 
 // A loose ref is only a hint. Git must confirm the exact revision before we use its patch.
@@ -217,6 +223,43 @@ mod windows_git {
     }
 }
 
+/// The blobs in the answers of `git cat-file --batch` for `paths`, in request order.
+fn read_batch(
+    mut answers: impl BufRead,
+    paths: &[&str],
+) -> std::io::Result<HashMap<String, Vec<u8>>> {
+    let mut blobs = HashMap::with_capacity(paths.len());
+    let mut header = String::new();
+    for path in paths {
+        header.clear();
+        answers.read_line(&mut header)?;
+        let line = header.trim_end_matches(['\r', '\n']);
+        if line.ends_with(" missing") {
+            continue;
+        }
+        let mut parts = line.split_ascii_whitespace().skip(1);
+        let (kind, size) = (parts.next(), parts.next());
+        let size: usize = size
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(|| std::io::Error::other("unexpected git cat-file answer"))?;
+        let mut content = vec![0; size + 1];
+        answers.read_exact(&mut content)?;
+        content.truncate(size);
+        if kind == Some("blob") {
+            blobs.insert((*path).to_string(), content);
+        }
+    }
+    Ok(blobs)
+}
+
+fn joined_untracked(
+    listing: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>, EditCheckError>>,
+) -> Result<Vec<u8>, EditCheckError> {
+    listing
+        .join()
+        .map_err(|_| EditCheckError::Git("could not list untracked files".into()))?
+}
+
 impl Git {
     fn selection_patch(&self, base: &str) -> Result<(Vec<u8>, bool), EditCheckError> {
         self.stdout_capped(
@@ -260,9 +303,7 @@ impl Git {
             let combined = early
                 .filter(|_| hint.as_ref() == Some(&base))
                 .unwrap_or_else(|| git.selection_patch(&base));
-            let untracked = others
-                .join()
-                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
+            let untracked = joined_untracked(others)?;
             // Git separates the NUL-delimited raw records from the patch with an extra NUL.
             // A cut record must never hide a file. Fall back to the path-limited diff.
             let (mut files, spans) = match &combined {
@@ -287,11 +328,80 @@ impl Git {
         })
     }
 
+    /// The base and the changed files of a check against `HEAD`. It lists the files without their
+    /// patch, which can be large for a file that the index does not hold.
+    pub(super) fn check_inputs_for_head(root: &Path) -> Result<CheckInputs, EditCheckError> {
+        let hint = loose_head_hint(root);
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| Self { root: root.into() }.untracked());
+            let revision = scope.spawn(|| Self::commit_of(root, "HEAD"));
+            let early = hint
+                .as_deref()
+                .map(|sha| Self { root: root.into() }.tracked(sha));
+            let (git, commit) = revision
+                .join()
+                .map_err(|_| EditCheckError::Git("could not resolve HEAD".into()))??;
+            let early = early.filter(|_| hint == commit);
+            let base = match commit {
+                Some(sha) => Base {
+                    rev: short(&sha),
+                    diff_base: sha.clone(),
+                    commit: Some(sha),
+                    source: BaseSource::Head,
+                },
+                None => Base {
+                    diff_base: git.empty_tree()?,
+                    commit: None,
+                    rev: "no commits".to_string(),
+                    source: BaseSource::Head,
+                },
+            };
+            let mut files = early.unwrap_or_else(|| git.tracked(&base.diff_base))?;
+            merge_untracked(&mut files, &joined_untracked(others)?);
+            Ok(CheckInputs { git, base, files })
+        })
+    }
+
+    /// [`Git::check_inputs_for_head`] against the revision `rev`, which the report names `shown`.
+    pub(super) fn check_inputs_for_rev(
+        root: &Path,
+        rev: &str,
+        source: BaseSource,
+        shown: String,
+    ) -> Result<CheckInputs, EditCheckError> {
+        if rev.is_empty() || rev.starts_with('-') {
+            Self::open(root)?;
+            return Err(EditCheckError::UnknownRevision(rev.to_string()));
+        }
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| Self { root: root.into() }.untracked());
+            let (git, commit) = Self::commit_of(root, rev)?;
+            let sha = commit.ok_or_else(|| EditCheckError::UnknownRevision(rev.to_string()))?;
+            let mut files = git.tracked(&sha)?;
+            merge_untracked(&mut files, &joined_untracked(others)?);
+            let base = Base {
+                diff_base: sha.clone(),
+                commit: Some(sha),
+                rev: shown,
+                source,
+            };
+            Ok(CheckInputs { git, base, files })
+        })
+    }
+
     fn untracked(&self) -> Result<Vec<u8>, EditCheckError> {
         self.stdout(&["ls-files", "--others", "--exclude-standard", "-z"])
     }
 
     pub(super) fn selection_base(root: &Path) -> Result<(Self, String), EditCheckError> {
+        let (git, commit) = Self::commit_of(root, "HEAD")?;
+        let base = commit.map_or_else(|| git.empty_tree(), Ok)?;
+        Ok((git, base))
+    }
+
+    /// The commit that `rev` names, or `None` when it names none, with one git process that also
+    /// confirms the repository.
+    fn commit_of(root: &Path, rev: &str) -> Result<(Self, Option<String>), EditCheckError> {
         let git = Self { root: root.into() };
         let out = git.output(&[
             "rev-parse",
@@ -299,18 +409,18 @@ impl Git {
             "--verify",
             "--quiet",
             "--end-of-options",
-            "HEAD^{commit}",
+            &format!("{rev}^{{commit}}"),
         ])?;
         let answer = String::from_utf8_lossy(&out.stdout);
         let mut lines = answer.lines();
         if lines.next() != Some("true") {
             return Err(EditCheckError::NotARepository(root.display().to_string()));
         }
-        let base = match lines.next() {
-            Some(sha) if out.status.success() => sha.to_owned(),
-            _ => git.empty_tree()?,
-        };
-        Ok((git, base))
+        let commit = lines
+            .next()
+            .filter(|sha| out.status.success() && !sha.is_empty())
+            .map(str::to_owned);
+        Ok((git, commit))
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, EditCheckError> {
@@ -557,6 +667,56 @@ impl Git {
     pub(super) fn base_blob(&self, base: &str, path: &str) -> Option<Vec<u8>> {
         let object = format!("{base}:./{path}");
         self.stdout(&["cat-file", "blob", &object]).ok()
+    }
+
+    /// Reads the base blobs of `paths` at `base`, using a single `git cat-file --batch` process
+    /// when more than one path is requested.
+    pub(super) fn base_blobs(&self, base: &str, paths: &[&str]) -> HashMap<String, Vec<u8>> {
+        // The batch protocol ends a request at a line break, so such a path needs its own process.
+        let batch = (paths.len() > 1 && !paths.iter().any(|path| path.contains('\n')))
+            .then(|| self.batched_base_blobs(base, paths).ok())
+            .flatten();
+        batch.unwrap_or_else(|| {
+            paths
+                .iter()
+                .filter_map(|path| Some((path.to_string(), self.base_blob(base, path)?)))
+                .collect()
+        })
+    }
+
+    fn batched_base_blobs(
+        &self,
+        base: &str,
+        paths: &[&str],
+    ) -> std::io::Result<HashMap<String, Vec<u8>>> {
+        let mut child = self
+            .command()
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut requests = child.stdin.take().expect("piped stdin");
+        let answers = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let blobs = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for path in paths {
+                    if writeln!(requests, "{base}:./{path}").is_err() {
+                        break;
+                    }
+                }
+            });
+            // It takes `answers` by value: a reader that stops early must close the pipe, or git
+            // and the writer wait for each other.
+            read_batch(answers, paths)
+        });
+        let status = child.wait()?;
+        blobs.and_then(|blobs| {
+            status
+                .success()
+                .then_some(blobs)
+                .ok_or_else(|| std::io::Error::other("git cat-file failed"))
+        })
     }
 
     pub(super) fn regular_base_blob(
@@ -880,5 +1040,73 @@ mod tests {
             new_path("b/my pkg/a b.py\t").as_deref(),
             Some("my pkg/a b.py")
         );
+    }
+
+    fn committed(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Git) {
+        let temp = crate::safe_tempdir();
+        let git = Git {
+            root: temp.path().into(),
+        };
+        for (path, content) in files {
+            fs::write(temp.path().join(path), content).unwrap();
+        }
+        for arguments in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            let status = git.command().args(arguments).status().unwrap();
+            assert!(status.success(), "{arguments:?}");
+        }
+        (temp, git)
+    }
+
+    #[test]
+    fn one_batch_reads_many_base_files_and_leaves_out_a_missing_one() {
+        let (_temp, git) = committed(&[
+            ("a.txt", b"one\ntwo"),
+            ("b c.bin", b"\0\n\xff\n"),
+            ("empty.txt", b""),
+        ]);
+
+        let blobs = git
+            .batched_base_blobs("HEAD", &["a.txt", "gone.txt", "b c.bin", "empty.txt"])
+            .unwrap();
+
+        assert_eq!(blobs.len(), 3);
+        assert_eq!(blobs["a.txt"], b"one\ntwo");
+        assert_eq!(blobs["b c.bin"], b"\0\n\xff\n");
+        assert_eq!(blobs["empty.txt"], b"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_file_with_a_line_break_in_its_name_is_read() {
+        let (_temp, git) = committed(&[("a\nb.txt", b"odd"), ("c.txt", b"plain")]);
+
+        let blobs = git.base_blobs("HEAD", &["a\nb.txt", "c.txt"]);
+
+        assert_eq!(blobs["a\nb.txt"], b"odd");
+        assert_eq!(blobs["c.txt"], b"plain");
+    }
+
+    #[test]
+    fn an_unexpected_batch_answer_is_an_error() {
+        for answer in ["", "123 submodule\n", "123 blob 9\nshort"] {
+            assert!(
+                read_batch(answer.as_bytes(), &["a.txt"]).is_err(),
+                "{answer}"
+            );
+        }
     }
 }
