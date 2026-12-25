@@ -419,6 +419,21 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
         )?;
     }
 
+    if conn.query_row(
+        "SELECT count(*) = 2 FROM pragma_table_info('identifiers')
+         WHERE name IN ('kind', 'metadata_json')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_identifiers_member_receiver
+             ON identifiers(json_extract(metadata_json, '$.receiver'))
+             WHERE kind = 'member_access'
+               AND json_valid(metadata_json)
+               AND json_extract(metadata_json, '$.receiver') IS NOT NULL;",
+        )?;
+    }
+
     normalize_extractor_facts(conn)?;
 
     if fts_index_is_ready(conn) {

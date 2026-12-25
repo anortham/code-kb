@@ -6227,8 +6227,19 @@ pub(crate) fn grouped_member_access_rows(
     symbol_id: &str,
     remaining: usize,
 ) -> Result<Vec<ReferenceSite>, QueryError> {
+    let is_owner_kind: bool = conn
+        .prepare_cached(
+            "SELECT kind IN ('class', 'struct', 'enum', 'interface', 'trait', 'module', 'namespace')
+             FROM symbols WHERE symbol_id = ?1",
+        )?
+        .query_row(params![symbol_id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false);
+    if !is_owner_kind {
+        return Ok(Vec::new());
+    }
     let language_match = identifier_language_matches("i", "target");
-    let mut receiver_stmt = conn.prepare(&format!(
+    let mut receiver_stmt = conn.prepare_cached(&format!(
                     "SELECT COALESCE(s.name, ''),
                             COALESCE(i.containing_symbol_id, ''),
                             i.name,
@@ -6237,16 +6248,18 @@ pub(crate) fn grouped_member_access_rows(
                             MIN(i.start_line),
                             i.start_column,
                             COUNT(*)
-                     FROM identifiers i
-                     LEFT JOIN symbols s ON i.containing_symbol_id = s.symbol_id
-                     JOIN symbols target ON target.symbol_id = ?2
+                     FROM symbols target
                      LEFT JOIN symbols target_parent ON target_parent.symbol_id = target.parent_symbol_id
-                     WHERE i.kind = 'member_access'
+                     JOIN identifiers i
+                       ON i.kind = 'member_access'
+                      AND json_valid(i.metadata_json)
+                      AND json_extract(i.metadata_json, '$.receiver') IS NOT NULL
+                      AND json_extract(i.metadata_json, '$.receiver') = +target.name
+                     LEFT JOIN symbols s ON i.containing_symbol_id = s.symbol_id
+                     WHERE target.symbol_id = ?2
                        AND i.name != target.name
                        AND COALESCE(s.kind, '') != 'import'
                        AND target.kind IN ('class', 'struct', 'enum', 'interface', 'trait', 'module', 'namespace')
-                       AND json_valid(i.metadata_json)
-                       AND json_extract(i.metadata_json, '$.receiver') = target.name
                        AND (json_extract(i.metadata_json, '$.receiver_qualifier') IS NULL
                             OR json_extract(i.metadata_json, '$.receiver_qualifier') = target_parent.name)
                        AND {language_match}

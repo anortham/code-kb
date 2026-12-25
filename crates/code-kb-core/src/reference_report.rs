@@ -2873,6 +2873,12 @@ impl<'a> Accounting<'a> {
         }
         if spec.scope == RowScope::All {
             for member in &spec.group {
+                if !matches!(
+                    member.kind.as_str(),
+                    "class" | "struct" | "enum" | "interface" | "trait" | "module" | "namespace"
+                ) {
+                    continue;
+                }
                 for grouped in
                     grouped_member_access_rows(self.conn, &member.symbol_id, RESOLVER_ROW_CAP)?
                 {
