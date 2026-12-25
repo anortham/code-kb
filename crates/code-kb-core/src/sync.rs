@@ -81,18 +81,19 @@ pub fn installed_extractor_version() -> String {
 fn installed_extractor() -> Option<(PathBuf, String)> {
     CACHED_JULIE_BIN
         .get_or_init(|| {
-            let candidates: Vec<(PathBuf, String)> = julie_extract_candidates()
-                .into_iter()
-                .filter_map(|bin| extractor_version(&bin).map(|version| (bin, version)))
-                .collect();
-            let pinned = candidates
-                .iter()
-                .find(|(_, version)| version == PINNED_JULIE_VERSION)
-                .cloned();
-            if pinned.is_some() {
-                return pinned;
+            let mut first: Option<(PathBuf, String)> = None;
+            for bin in julie_extract_candidates() {
+                let Some(version) = extractor_version(&bin) else {
+                    continue;
+                };
+                if version == PINNED_JULIE_VERSION {
+                    return Some((bin, version));
+                }
+                if first.is_none() {
+                    first = Some((bin, version));
+                }
             }
-            let first = candidates.into_iter().next()?;
+            let first = first?;
             tracing::warn!(
                 found = %first.1,
                 pinned = %PINNED_JULIE_VERSION,

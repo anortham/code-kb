@@ -488,18 +488,8 @@ pub fn get_file(conn: &Connection, path: &str) -> Result<Option<FileFact>, Query
     let normalized = path.replace('\\', "/");
     let backslash = path.replace('/', "\\");
 
-    // Check exact path match first, prioritizing exact case before case-insensitive fallback
-    let mut stmt = conn.prepare(
-        "SELECT file_id, path, language, content_hash, content_bytes, line_count, indexed_at
-         FROM files
-         WHERE (path = ?1 COLLATE NOCASE OR path = ?2 COLLATE NOCASE)
-         ORDER BY (path = ?1 OR path = ?2) DESC
-         LIMIT 1",
-    )?;
-
-    let mut rows = stmt.query(params![normalized, backslash])?;
-    if let Some(row) = rows.next()? {
-        Ok(Some(FileFact {
+    let map_row = |row: &Row| -> rusqlite::Result<FileFact> {
+        Ok(FileFact {
             file_id: row.get(0)?,
             path: row.get::<_, String>(1)?.replace('\\', "/"),
             language: row.get(2)?,
@@ -507,10 +497,32 @@ pub fn get_file(conn: &Connection, path: &str) -> Result<Option<FileFact>, Query
             content_bytes: row.get(4)?,
             line_count: row.get(5)?,
             indexed_at: row.get(6)?,
-        }))
-    } else {
-        Ok(None)
+        })
+    };
+
+    // Probe the exact-case unique path index first; fall back to case-insensitive only on miss.
+    let mut exact = conn.prepare_cached(
+        "SELECT file_id, path, language, content_hash, content_bytes, line_count, indexed_at
+         FROM files
+         WHERE path = ?1 OR path = ?2
+         LIMIT 1",
+    )?;
+    if let Some(fact) = exact
+        .query_row(params![normalized, backslash], map_row)
+        .optional()?
+    {
+        return Ok(Some(fact));
     }
+
+    let mut nocase = conn.prepare_cached(
+        "SELECT file_id, path, language, content_hash, content_bytes, line_count, indexed_at
+         FROM files
+         WHERE path = ?1 COLLATE NOCASE OR path = ?2 COLLATE NOCASE
+         LIMIT 1",
+    )?;
+    Ok(nocase
+        .query_row(params![normalized, backslash], map_row)
+        .optional()?)
 }
 
 /// Count parse diagnostics recorded for a file, returning 0 when the index has none.
