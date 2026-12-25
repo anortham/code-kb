@@ -354,6 +354,11 @@ pub fn scan_workspace(workspace: &Workspace, db_path: &Path, force: bool) -> Res
         args
     };
 
+    let rewrites_index = force && db_path.exists();
+    if rewrites_index && let Err(e) = crate::db::suspend_fts_index_path(db_path) {
+        warn!(db = %db_path.display(), "Search triggers stay active for the forced scan: {e}");
+    }
+
     match execute_julie_extract(&scan_args(!db_path.exists())) {
         Ok(_) => {}
         Err(SyncError::ExtractionFailed(_, stderr))
@@ -376,7 +381,12 @@ pub fn scan_workspace(workspace: &Workspace, db_path: &Path, force: bool) -> Res
                 "Extractor skipped files it could not read; the next reconcile retries them:\n{stderr}"
             );
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            if rewrites_index && let Err(e) = crate::db::ensure_fts_index_path(db_path) {
+                warn!(db = %db_path.display(), "FTS index preparation failed: {e}");
+            }
+            return Err(e);
+        }
     }
 
     crate::db::ensure_fts_index_path(db_path).map_err(|e| {
@@ -1510,6 +1520,68 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".rescan-"))
             .count();
         assert_eq!(leftovers, 0);
+    }
+
+    fn sorted_names_in(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_forced_scan_writes_without_the_search_triggers_and_restores_them() {
+        const TRIGGERS: &str = "SELECT name FROM sqlite_master
+             WHERE type = 'trigger' AND name LIKE 'symbols\\_%' ESCAPE '\\' ORDER BY name";
+        const FOUND: &str = "SELECT s.name FROM symbols_fts f JOIN symbols s ON s.rowid = f.rowid
+             WHERE symbols_fts MATCH 'first OR second' ORDER BY s.name";
+        crate::find_julie_extract_binary().expect("julie-extract binary must be present for tests");
+        let temp = crate::safe_tempdir();
+        let root = temp.path().to_path_buf();
+        std::fs::write(root.join("lib.rs"), "pub fn first() {}\n").unwrap();
+        let db_path = root.join(".code-kb").join("artifact.db");
+        let workspace = Workspace::new(root.clone());
+        scan_workspace(&workspace, &db_path, false).unwrap();
+        let conn = crate::db::open_read_write(&db_path).unwrap();
+        let triggers = sorted_names_in(&conn, TRIGGERS);
+        conn.execute_batch(
+            "CREATE TABLE trigger_runs (name TEXT);
+             DROP TRIGGER symbols_ai;
+             CREATE TRIGGER symbols_ai AFTER INSERT ON symbols BEGIN
+                 INSERT INTO trigger_runs VALUES (new.name);
+             END;",
+        )
+        .unwrap();
+        std::fs::write(root.join("lib.rs"), "pub fn second() {}\n").unwrap();
+
+        scan_workspace(&workspace, &db_path, true).unwrap();
+
+        assert_eq!(
+            sorted_names_in(&conn, "SELECT name FROM trigger_runs"),
+            Vec::<String>::new()
+        );
+        assert_eq!(sorted_names_in(&conn, TRIGGERS), triggers);
+        assert_eq!(sorted_names_in(&conn, FOUND), ["second"]);
+    }
+
+    #[test]
+    fn a_failed_forced_scan_keeps_the_search_index_ready() {
+        crate::find_julie_extract_binary().expect("julie-extract binary must be present for tests");
+        let temp = crate::safe_tempdir();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("lib.rs"), "pub fn first() {}\n").unwrap();
+        let db_path = temp.path().join("artifact.db");
+        let workspace = Workspace::new(root.clone());
+        scan_workspace(&workspace, &db_path, false).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(scan_workspace(&workspace, &db_path, true).is_err());
+
+        let conn = crate::db::open_read_only(&db_path).unwrap();
+        assert!(crate::db::fts_index_is_ready(&conn));
     }
 
     #[test]

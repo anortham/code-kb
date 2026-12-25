@@ -734,6 +734,31 @@ pub fn ensure_fts_index_path(path: &Path) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Drops the triggers that keep the search index in step with `symbols`, and the mark that the
+/// search index is ready, so the next [`ensure_fts_index`] builds both again. A forced scan
+/// writes every row while the other indexes of the artifact are absent; each trigger then reads
+/// whole tables for one row, and a project of 40,000 symbols takes minutes.
+pub(crate) fn suspend_fts_index_path(path: &Path) -> Result<(), DbError> {
+    let conn = open_read_write(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(60))
+        .map_err(DbError::PragmaFailed)?;
+    if stored_fts_rule(&conn).is_none() {
+        return Ok(());
+    }
+    let suspend = || {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS symbols_ai;
+             DROP TRIGGER IF EXISTS symbols_ad;
+             DROP TRIGGER IF EXISTS symbols_au;
+             DELETE FROM artifact_metadata WHERE key = 'fts_rule';",
+        )?;
+        tx.commit()
+    };
+    suspend().map_err(DbError::FtsMigration)
+}
+
 /// Runs [`link_impl_owners`] on the database file after an incremental write.
 pub fn link_impl_owners_path(path: &Path) -> Result<(), DbError> {
     let conn = open_read_write(path)?;
