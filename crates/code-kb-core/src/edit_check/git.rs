@@ -57,35 +57,6 @@ pub(super) struct CheckInputs {
     pub git: Git,
     pub base: Base,
     pub files: Vec<ChangedFile>,
-    pub hunks: Option<Hunks>,
-}
-
-impl CheckInputs {
-    /// The changed files and hunks of `patch`, the answer of [`Git::selection_patch`]. A patch
-    /// that git cut or refused gives the files from a separate call and no hunks.
-    fn read(
-        git: Git,
-        base: Base,
-        patch: Result<(Vec<u8>, bool), EditCheckError>,
-        untracked: &[u8],
-    ) -> Result<Self, EditCheckError> {
-        let (mut files, hunks) = match &patch {
-            Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
-            Ok((bytes, false))
-                if let Some((raw, patch)) = String::from_utf8_lossy(bytes).split_once("\0\0") =>
-            {
-                (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
-            }
-            _ => (git.tracked(&base.diff_base)?, None),
-        };
-        merge_untracked(&mut files, untracked);
-        Ok(Self {
-            git,
-            base,
-            files,
-            hunks,
-        })
-    }
 }
 
 // A loose ref is only a hint. Git must confirm the exact revision before we use its patch.
@@ -281,6 +252,14 @@ fn read_batch(
     Ok(blobs)
 }
 
+fn joined_untracked(
+    listing: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>, EditCheckError>>,
+) -> Result<Vec<u8>, EditCheckError> {
+    listing
+        .join()
+        .map_err(|_| EditCheckError::Git("could not list untracked files".into()))?
+}
+
 impl Git {
     fn selection_patch(&self, base: &str) -> Result<(Vec<u8>, bool), EditCheckError> {
         self.stdout_capped(
@@ -324,9 +303,7 @@ impl Git {
             let combined = early
                 .filter(|_| hint.as_ref() == Some(&base))
                 .unwrap_or_else(|| git.selection_patch(&base));
-            let untracked = others
-                .join()
-                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
+            let untracked = joined_untracked(others)?;
             // Git separates the NUL-delimited raw records from the patch with an extra NUL.
             // A cut record must never hide a file. Fall back to the path-limited diff.
             let (mut files, spans) = match &combined {
@@ -351,57 +328,41 @@ impl Git {
         })
     }
 
+    /// The base and the changed files of a check against `HEAD`. It lists the files without their
+    /// patch, which can be large for a file that the index does not hold.
     pub(super) fn check_inputs_for_head(root: &Path) -> Result<CheckInputs, EditCheckError> {
         let hint = loose_head_hint(root);
         std::thread::scope(|scope| {
             let others = scope.spawn(|| Self { root: root.into() }.untracked());
-            let revision = scope.spawn(|| -> Result<(Self, Base), EditCheckError> {
-                let git = Self { root: root.into() };
-                let out = git.output(&[
-                    "rev-parse",
-                    "--is-inside-work-tree",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    "HEAD^{commit}",
-                ])?;
-                let answer = String::from_utf8_lossy(&out.stdout);
-                let mut lines = answer.lines();
-                if lines.next() != Some("true") {
-                    return Err(EditCheckError::NotARepository(root.display().to_string()));
-                }
-                let base = match lines.next() {
-                    Some(sha) if out.status.success() && !sha.is_empty() => Base {
-                        rev: short(sha),
-                        diff_base: sha.to_owned(),
-                        commit: Some(sha.to_owned()),
-                        source: BaseSource::Head,
-                    },
-                    _ => Base {
-                        diff_base: git.empty_tree()?,
-                        commit: None,
-                        rev: "no commits".to_string(),
-                        source: BaseSource::Head,
-                    },
-                };
-                Ok((git, base))
-            });
+            let revision = scope.spawn(|| Self::commit_of(root, "HEAD"));
             let early = hint
                 .as_deref()
-                .map(|sha| Self { root: root.into() }.selection_patch(sha));
-            let (git, base) = revision
+                .map(|sha| Self { root: root.into() }.tracked(sha));
+            let (git, commit) = revision
                 .join()
                 .map_err(|_| EditCheckError::Git("could not resolve HEAD".into()))??;
-            let combined = early
-                .filter(|_| hint.as_deref().is_some() && hint.as_deref() == base.commit.as_deref())
-                .unwrap_or_else(|| git.selection_patch(&base.diff_base));
-            let untracked = others
-                .join()
-                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
-            CheckInputs::read(git, base, combined, &untracked)
+            let early = early.filter(|_| hint == commit);
+            let base = match commit {
+                Some(sha) => Base {
+                    rev: short(&sha),
+                    diff_base: sha.clone(),
+                    commit: Some(sha),
+                    source: BaseSource::Head,
+                },
+                None => Base {
+                    diff_base: git.empty_tree()?,
+                    commit: None,
+                    rev: "no commits".to_string(),
+                    source: BaseSource::Head,
+                },
+            };
+            let mut files = early.unwrap_or_else(|| git.tracked(&base.diff_base))?;
+            merge_untracked(&mut files, &joined_untracked(others)?);
+            Ok(CheckInputs { git, base, files })
         })
     }
 
+    /// [`Git::check_inputs_for_head`] against the revision `rev`, which the report names `shown`.
     pub(super) fn check_inputs_for_rev(
         root: &Path,
         rev: &str,
@@ -409,53 +370,23 @@ impl Git {
         shown: String,
     ) -> Result<CheckInputs, EditCheckError> {
         if rev.is_empty() || rev.starts_with('-') {
-            let _git = Self::open(root)?;
+            Self::open(root)?;
             return Err(EditCheckError::UnknownRevision(rev.to_string()));
         }
         std::thread::scope(|scope| {
             let others = scope.spawn(|| Self { root: root.into() }.untracked());
-            let git = Self { root: root.into() };
-            let spec = format!("{rev}^{{commit}}");
-            let out = git.output(&[
-                "rev-parse",
-                "--is-inside-work-tree",
-                "--verify",
-                "--quiet",
-                "--end-of-options",
-                &spec,
-            ])?;
-            let answer = String::from_utf8_lossy(&out.stdout);
-            let mut lines = answer.lines();
-            if lines.next() != Some("true") {
-                return Err(EditCheckError::NotARepository(root.display().to_string()));
-            }
-            let sha = lines
-                .next()
-                .filter(|s| out.status.success() && !s.is_empty())
-                .ok_or_else(|| EditCheckError::UnknownRevision(rev.to_string()))?
-                .to_owned();
+            let (git, commit) = Self::commit_of(root, rev)?;
+            let sha = commit.ok_or_else(|| EditCheckError::UnknownRevision(rev.to_string()))?;
+            let mut files = git.tracked(&sha)?;
+            merge_untracked(&mut files, &joined_untracked(others)?);
             let base = Base {
                 diff_base: sha.clone(),
                 commit: Some(sha),
                 rev: shown,
                 source,
             };
-            let combined = git.selection_patch(&base.diff_base);
-            let untracked = others
-                .join()
-                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
-            CheckInputs::read(git, base, combined, &untracked)
+            Ok(CheckInputs { git, base, files })
         })
-    }
-
-    pub(super) fn fill_untracked_hunks(&self, files: &[ChangedFile], hunks: &mut Hunks) {
-        for file in files.iter().filter(|file| file.untracked) {
-            if let Ok(text) = std::fs::read(self.root.join(&file.path)) {
-                let lines = text.iter().filter(|&&byte| byte == b'\n').count()
-                    + usize::from(text.last().is_some_and(|&byte| byte != b'\n'));
-                hunks.insert(file.path.clone(), vec![(1, lines.max(1))]);
-            }
-        }
     }
 
     fn untracked(&self) -> Result<Vec<u8>, EditCheckError> {
@@ -463,6 +394,14 @@ impl Git {
     }
 
     pub(super) fn selection_base(root: &Path) -> Result<(Self, String), EditCheckError> {
+        let (git, commit) = Self::commit_of(root, "HEAD")?;
+        let base = commit.map_or_else(|| git.empty_tree(), Ok)?;
+        Ok((git, base))
+    }
+
+    /// The commit that `rev` names, or `None` when it names none, with one git process that also
+    /// confirms the repository.
+    fn commit_of(root: &Path, rev: &str) -> Result<(Self, Option<String>), EditCheckError> {
         let git = Self { root: root.into() };
         let out = git.output(&[
             "rev-parse",
@@ -470,18 +409,18 @@ impl Git {
             "--verify",
             "--quiet",
             "--end-of-options",
-            "HEAD^{commit}",
+            &format!("{rev}^{{commit}}"),
         ])?;
         let answer = String::from_utf8_lossy(&out.stdout);
         let mut lines = answer.lines();
         if lines.next() != Some("true") {
             return Err(EditCheckError::NotARepository(root.display().to_string()));
         }
-        let base = match lines.next() {
-            Some(sha) if out.status.success() => sha.to_owned(),
-            _ => git.empty_tree()?,
-        };
-        Ok((git, base))
+        let commit = lines
+            .next()
+            .filter(|sha| out.status.success() && !sha.is_empty())
+            .map(str::to_owned);
+        Ok((git, commit))
     }
 
     pub(super) fn open(root: &Path) -> Result<Self, EditCheckError> {

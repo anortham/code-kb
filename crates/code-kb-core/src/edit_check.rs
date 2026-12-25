@@ -671,7 +671,6 @@ pub struct PendingCheck {
     git: Git,
     base: Base,
     files: Vec<ChangedFile>,
-    precomputed_hunks: Option<Hunks>,
     files_cut: Option<String>,
     diff_hash: String,
     limits: EditLimits,
@@ -701,7 +700,6 @@ pub(crate) fn prepare(
         git,
         base,
         files: listed,
-        hunks: precomputed_hunks,
     } = match request {
         BaseRequest::Head => Git::check_inputs_for_head(root)?,
         BaseRequest::Given(rev) => {
@@ -718,7 +716,6 @@ pub(crate) fn prepare(
         git,
         base,
         files,
-        precomputed_hunks,
         files_cut,
         diff_hash,
         limits,
@@ -757,7 +754,6 @@ impl PendingCheck {
             git,
             base,
             files,
-            precomputed_hunks,
             files_cut,
             diff_hash,
             limits,
@@ -786,19 +782,17 @@ impl PendingCheck {
             return Ok(check);
         }
 
-        let hunks = match precomputed_hunks {
-            Some(mut hunks) => {
-                git.fill_untracked_hunks(&files, &mut hunks);
-                hunks
-            }
-            None => git.new_side_hunks(&base.diff_base, &files)?,
-        };
-        let base_index = std::thread::scope(|scope| {
-            let base_handle = scope.spawn(|| BaseIndex::build(&git, workspace, &base, &files));
+        let (hunks, base_index) = std::thread::scope(|scope| {
+            let hunks = scope.spawn(|| git.new_side_hunks(&base.diff_base, &files));
+            let base_index = scope.spawn(|| BaseIndex::build(&git, workspace, &base, &files));
             refresh_files(workspace, db_path, conn, &files, &budget);
-            base_handle
+            let hunks = hunks
                 .join()
-                .map_err(|_| EditCheckError::Git("base index build panicked".into()))?
+                .map_err(|_| EditCheckError::Git("could not read the changed lines".into()))??;
+            let base_index = base_index
+                .join()
+                .map_err(|_| EditCheckError::Git("could not build the base index".into()))??;
+            Ok::<_, EditCheckError>((hunks, base_index))
         })?;
         let Some(base_index) = base_index else {
             return Ok(check);
