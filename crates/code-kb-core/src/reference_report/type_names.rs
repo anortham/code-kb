@@ -175,6 +175,8 @@ pub(super) struct TypeNames {
     types: RefCell<HashMap<String, Types>>,
     resolved: RefCell<HashMap<ResolvedKey, Named>>,
     msbuild_usings: OnceCell<bool>,
+    /// The namespaces of every C# `global using` line of the project.
+    global_usings: OnceCell<Vec<String>>,
     /// The packages or namespaces the project declares.
     declared: OnceCell<HashSet<String>>,
     /// The folder of the build project that holds each folder, with what it opens.
@@ -212,6 +214,7 @@ impl TypeNames {
             types: RefCell::new(HashMap::new()),
             resolved: RefCell::new(HashMap::new()),
             msbuild_usings: OnceCell::new(),
+            global_usings: OnceCell::new(),
             declared: OnceCell::new(),
             projects: RefCell::new(HashMap::new()),
             type_parameters: RefCell::new(HashMap::new()),
@@ -645,7 +648,7 @@ impl TypeNames {
             opened.extend(self.build_project(place.path).opens.iter().cloned());
         }
         if self.language == "csharp" {
-            opened.extend(global_usings(conn)?);
+            opened.extend(self.global_usings(conn)?.iter().cloned());
         }
         Ok(opened.iter().any(|text| {
             let text = self.fold(text);
@@ -952,7 +955,7 @@ impl TypeNames {
             levels.push((None, file_opens));
             levels.push((None, project.opens.clone()));
         } else {
-            file_opens.extend(global_usings(conn)?);
+            file_opens.extend(self.global_usings(conn)?.iter().cloned());
             file_opens.extend(project.opens.iter().cloned());
             levels.push((Some(String::new()), file_opens));
         }
@@ -1034,6 +1037,22 @@ impl TypeNames {
                 .is_ok_and(|text| text.contains("<Using ") || text.contains("<Using\n"))
         });
         Ok(*self.msbuild_usings.get_or_init(|| found))
+    }
+
+    fn global_usings(&self, conn: &Connection) -> Result<&[String], QueryError> {
+        if let Some(namespaces) = self.global_usings.get() {
+            return Ok(namespaces);
+        }
+        let signatures: Vec<String> = conn
+            .prepare(GLOBAL_USINGS_SQL)?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(self.global_usings.get_or_init(|| {
+            signatures
+                .iter()
+                .filter_map(|signature| csharp_using_namespace(signature).map(str::to_string))
+                .collect()
+        }))
     }
 
     /// The packages (Java, Kotlin, Scala) or namespaces (C#, VB.NET, in lower case) that the
@@ -1242,18 +1261,6 @@ fn symbol_chain(conn: &Connection, id: &str) -> Result<Vec<ChainLink>, QueryErro
             })
         })?
         .collect::<Result<_, _>>()?)
-}
-
-/// The namespaces of every C# `global using` line of the project.
-fn global_usings(conn: &Connection) -> Result<Vec<String>, QueryError> {
-    let signatures: Vec<String> = conn
-        .prepare(GLOBAL_USINGS_SQL)?
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok(signatures
-        .iter()
-        .filter_map(|signature| csharp_using_namespace(signature).map(str::to_string))
-        .collect())
 }
 
 /// Whether a Scala file has a wildcard import inside a body (`object S { import lib._ }`),

@@ -60,6 +60,34 @@ pub(super) struct CheckInputs {
     pub hunks: Option<Hunks>,
 }
 
+impl CheckInputs {
+    /// The changed files and hunks of `patch`, the answer of [`Git::selection_patch`]. A patch
+    /// that git cut or refused gives the files from a separate call and no hunks.
+    fn read(
+        git: Git,
+        base: Base,
+        patch: Result<(Vec<u8>, bool), EditCheckError>,
+        untracked: &[u8],
+    ) -> Result<Self, EditCheckError> {
+        let (mut files, hunks) = match &patch {
+            Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
+            Ok((bytes, false))
+                if let Some((raw, patch)) = String::from_utf8_lossy(bytes).split_once("\0\0") =>
+            {
+                (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
+            }
+            _ => (git.tracked(&base.diff_base)?, None),
+        };
+        merge_untracked(&mut files, untracked);
+        Ok(Self {
+            git,
+            base,
+            files,
+            hunks,
+        })
+    }
+}
+
 // A loose ref is only a hint. Git must confirm the exact revision before we use its patch.
 pub(super) fn loose_head_hint(root: &Path) -> Option<String> {
     fn read_ref(path: &Path) -> Option<String> {
@@ -224,6 +252,35 @@ mod windows_git {
     }
 }
 
+/// The blobs in the answers of `git cat-file --batch` for `paths`, in request order.
+fn read_batch(
+    mut answers: impl BufRead,
+    paths: &[&str],
+) -> std::io::Result<HashMap<String, Vec<u8>>> {
+    let mut blobs = HashMap::with_capacity(paths.len());
+    let mut header = String::new();
+    for path in paths {
+        header.clear();
+        answers.read_line(&mut header)?;
+        let line = header.trim_end_matches(['\r', '\n']);
+        if line.ends_with(" missing") {
+            continue;
+        }
+        let mut parts = line.split_ascii_whitespace().skip(1);
+        let (kind, size) = (parts.next(), parts.next());
+        let size: usize = size
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(|| std::io::Error::other("unexpected git cat-file answer"))?;
+        let mut content = vec![0; size + 1];
+        answers.read_exact(&mut content)?;
+        content.truncate(size);
+        if kind == Some("blob") {
+            blobs.insert((*path).to_string(), content);
+        }
+    }
+    Ok(blobs)
+}
+
 impl Git {
     fn selection_patch(&self, base: &str) -> Result<(Vec<u8>, bool), EditCheckError> {
         self.stdout_capped(
@@ -341,23 +398,7 @@ impl Git {
             let untracked = others
                 .join()
                 .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
-            let (mut files, hunks) = match &combined {
-                Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
-                Ok((bytes, false))
-                    if let Some((raw, patch)) =
-                        String::from_utf8_lossy(bytes).split_once("\0\0") =>
-                {
-                    (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
-                }
-                _ => (git.tracked(&base.diff_base)?, None),
-            };
-            merge_untracked(&mut files, &untracked);
-            Ok(CheckInputs {
-                git,
-                base,
-                files,
-                hunks,
-            })
+            CheckInputs::read(git, base, combined, &untracked)
         })
     }
 
@@ -403,23 +444,7 @@ impl Git {
             let untracked = others
                 .join()
                 .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
-            let (mut files, hunks) = match &combined {
-                Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
-                Ok((bytes, false))
-                    if let Some((raw, patch)) =
-                        String::from_utf8_lossy(bytes).split_once("\0\0") =>
-                {
-                    (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
-                }
-                _ => (git.tracked(&base.diff_base)?, None),
-            };
-            merge_untracked(&mut files, &untracked);
-            Ok(CheckInputs {
-                git,
-                base,
-                files,
-                hunks,
-            })
+            CheckInputs::read(git, base, combined, &untracked)
         })
     }
 
@@ -708,110 +733,51 @@ impl Git {
     /// Reads the base blobs of `paths` at `base`, using a single `git cat-file --batch` process
     /// when more than one path is requested.
     pub(super) fn base_blobs(&self, base: &str, paths: &[&str]) -> HashMap<String, Vec<u8>> {
-        let mut unique: Vec<&str> = Vec::with_capacity(paths.len());
-        let mut seen = HashSet::with_capacity(paths.len());
-        for &path in paths {
-            if seen.insert(path) {
-                unique.push(path);
-            }
-        }
-        let mut blobs = HashMap::with_capacity(unique.len());
-        if unique.is_empty() {
-            return blobs;
-        }
         // The batch protocol ends a request at a line break, so such a path needs its own process.
-        if unique.len() == 1 || unique.iter().any(|path| path.contains('\n')) {
-            for path in unique {
-                if let Some(content) = self.base_blob(base, path) {
-                    blobs.insert(path.to_string(), content);
-                }
-            }
-            return blobs;
-        }
-        let Ok(mut child) = self
+        let batch = (paths.len() > 1 && !paths.iter().any(|path| path.contains('\n')))
+            .then(|| self.batched_base_blobs(base, paths).ok())
+            .flatten();
+        batch.unwrap_or_else(|| {
+            paths
+                .iter()
+                .filter_map(|path| Some((path.to_string(), self.base_blob(base, path)?)))
+                .collect()
+        })
+    }
+
+    fn batched_base_blobs(
+        &self,
+        base: &str,
+        paths: &[&str],
+    ) -> std::io::Result<HashMap<String, Vec<u8>>> {
+        let mut child = self
             .command()
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
-        else {
-            for path in unique {
-                if let Some(content) = self.base_blob(base, path) {
-                    blobs.insert(path.to_string(), content);
-                }
-            }
-            return blobs;
-        };
-        let Some(mut stdin) = child.stdin.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return blobs;
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return blobs;
-        };
-        let unique_ref = &unique;
-        let parsed = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || {
-                for path in unique_ref {
-                    if writeln!(stdin, "{base}:./{path}").is_err() {
+            .spawn()?;
+        let mut requests = child.stdin.take().expect("piped stdin");
+        let answers = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let blobs = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for path in paths {
+                    if writeln!(requests, "{base}:./{path}").is_err() {
                         break;
                     }
                 }
-                drop(stdin);
             });
-            let mut reader = BufReader::new(stdout);
-            let mut header = String::new();
-            let mut ok = true;
-            for path in &unique {
-                header.clear();
-                match reader.read_line(&mut header) {
-                    Ok(0) | Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                    Ok(_) => {}
-                }
-                let line = header.trim_end_matches(['\r', '\n']);
-                if line.ends_with(" missing") {
-                    continue;
-                }
-                let mut parts = line.split_ascii_whitespace();
-                let (_oid, kind, size) = (parts.next(), parts.next(), parts.next());
-                let Some(size) = size.and_then(|s| s.parse::<usize>().ok()) else {
-                    ok = false;
-                    break;
-                };
-                let mut buf = vec![0u8; size];
-                if reader.read_exact(&mut buf).is_err() {
-                    ok = false;
-                    break;
-                }
-                let mut trailing = [0u8; 1];
-                if reader.read_exact(&mut trailing).is_err() {
-                    ok = false;
-                    break;
-                }
-                if kind == Some("blob") {
-                    blobs.insert((*path).to_string(), buf);
-                }
-            }
-            let _ = writer.join();
-            ok
+            // It takes `answers` by value: a reader that stops early must close the pipe, or git
+            // and the writer wait for each other.
+            read_batch(answers, paths)
         });
-        let status = child.wait();
-        if !parsed || !status.is_ok_and(|s| s.success()) {
-            blobs.clear();
-            for path in unique {
-                if let Some(content) = self.base_blob(base, path) {
-                    blobs.insert(path.to_string(), content);
-                }
-            }
-        }
-        blobs
+        let status = child.wait()?;
+        blobs.and_then(|blobs| {
+            status
+                .success()
+                .then_some(blobs)
+                .ok_or_else(|| std::io::Error::other("git cat-file failed"))
+        })
     }
 
     pub(super) fn regular_base_blob(
@@ -1135,5 +1101,73 @@ mod tests {
             new_path("b/my pkg/a b.py\t").as_deref(),
             Some("my pkg/a b.py")
         );
+    }
+
+    fn committed(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Git) {
+        let temp = crate::safe_tempdir();
+        let git = Git {
+            root: temp.path().into(),
+        };
+        for (path, content) in files {
+            fs::write(temp.path().join(path), content).unwrap();
+        }
+        for arguments in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            let status = git.command().args(arguments).status().unwrap();
+            assert!(status.success(), "{arguments:?}");
+        }
+        (temp, git)
+    }
+
+    #[test]
+    fn one_batch_reads_many_base_files_and_leaves_out_a_missing_one() {
+        let (_temp, git) = committed(&[
+            ("a.txt", b"one\ntwo"),
+            ("b c.bin", b"\0\n\xff\n"),
+            ("empty.txt", b""),
+        ]);
+
+        let blobs = git
+            .batched_base_blobs("HEAD", &["a.txt", "gone.txt", "b c.bin", "empty.txt"])
+            .unwrap();
+
+        assert_eq!(blobs.len(), 3);
+        assert_eq!(blobs["a.txt"], b"one\ntwo");
+        assert_eq!(blobs["b c.bin"], b"\0\n\xff\n");
+        assert_eq!(blobs["empty.txt"], b"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_file_with_a_line_break_in_its_name_is_read() {
+        let (_temp, git) = committed(&[("a\nb.txt", b"odd"), ("c.txt", b"plain")]);
+
+        let blobs = git.base_blobs("HEAD", &["a\nb.txt", "c.txt"]);
+
+        assert_eq!(blobs["a\nb.txt"], b"odd");
+        assert_eq!(blobs["c.txt"], b"plain");
+    }
+
+    #[test]
+    fn an_unexpected_batch_answer_is_an_error() {
+        for answer in ["", "123 submodule\n", "123 blob 9\nshort"] {
+            assert!(
+                read_batch(answer.as_bytes(), &["a.txt"]).is_err(),
+                "{answer}"
+            );
+        }
     }
 }

@@ -4096,9 +4096,7 @@ impl<'a> Accounting<'a> {
         if let Some(verdict) = self.outside_ancestors(row, group)? {
             return Ok(verdict);
         }
-        if row.typed_receiver_chain.is_some()
-            && crate::queries::has_typed_receiver_chain_support(self.conn)
-        {
+        if row.typed_receiver_chain.is_some() && self.typed_receiver_chain_supported {
             return Ok(if shorthand_candidate {
                 Verdict::new(
                     SiteLabel::Unresolved,

@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use rust_stemmers::{Algorithm, Stemmer};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use thiserror::Error;
 
 mod import_scope;
@@ -5310,43 +5310,13 @@ fn pending_receiver_chain_owner_sql() -> String {
     )
 }
 
-/// SQL predicate that decides whether a pending call edge `p` (with caller `s_from`) points at
-/// the candidate definition `target` (whose parent symbol is joined as `parent`).
-pub(crate) fn pending_target_predicate(conn: &Connection, target: &str, parent: &str) -> String {
-    pending_target_predicate_with_receiver_chain_status(conn, target, parent, None)
-}
-
-fn pending_target_predicate_without_typed_receiver_chain_for(
-    conn: &Connection,
-    target: &str,
-    parent: &str,
-    typed_receivers_cte: Option<&str>,
-) -> String {
-    pending_target_predicate_builder(
-        conn,
-        target,
-        parent,
-        None,
-        ChainMode::Legacy,
-        typed_receivers_cte,
-    )
-}
-
-fn pending_target_predicate_without_typed_receiver_chain(
-    conn: &Connection,
-    target: &str,
-    parent: &str,
-) -> String {
-    pending_target_predicate_without_typed_receiver_chain_for(conn, target, parent, None)
-}
-
 /// The receiver-chain owner map that a query must bind: none when the scope has no receiver chain
 /// or when no chain has an owner.
 fn bound_owners(owners: Option<&str>) -> Option<&str> {
     owners.filter(|map| *map != "{}")
 }
 
-/// [`pending_target_predicate`] for the receiver-chain `owners` of its scope, or `None` when no
+/// [`pending_target_predicate_with_receiver_chain_status`] for the receiver-chain `owners` of its scope, or `None` when no
 /// call of the scope has a receiver chain. The predicate reads the map from `parameter` only when
 /// [`bound_owners`] has one, because SQLite needs a long time to compile the owner query.
 fn pending_target_predicate_for_owners(
@@ -5365,6 +5335,8 @@ fn pending_target_predicate_for_owners(
     pending_target_predicate_builder(conn, target, parent, None, mode, None)
 }
 
+/// SQL predicate that decides whether a pending call edge `p` (with caller `s_from`) points at
+/// the candidate definition `target` (whose parent symbol is joined as `parent`).
 pub(crate) fn pending_target_predicate_with_receiver_chain_status(
     conn: &Connection,
     target: &str,
@@ -5838,21 +5810,15 @@ fn not_documentation(conn: &Connection, alias: &str) -> String {
 }
 
 pub(crate) fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2",
-        [table, column],
-        |_| Ok(true),
-    )
-    .unwrap_or(false)
+    conn.prepare_cached("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+        .and_then(|mut stmt| stmt.exists([table, column]))
+        .unwrap_or(false)
 }
 
 pub(crate) fn has_table(conn: &Connection, name: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [name],
-        |_| Ok(true),
-    )
-    .unwrap_or(false)
+    conn.prepare_cached("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+        .and_then(|mut stmt| stmt.exists([name]))
+        .unwrap_or(false)
 }
 
 fn has_pending_namespace_column(conn: &Connection) -> bool {
@@ -6102,11 +6068,10 @@ pub(crate) fn direct_identifier_rows(
         "AND NOT (
                        json_valid(i.metadata_json)
                        AND json_extract(i.metadata_json, '$.receiver') IS NOT NULL
-                       AND EXISTS (
-                           SELECT 1 FROM symbols owner
+                       AND json_extract(i.metadata_json, '$.receiver') IN (
+                           SELECT owner.name FROM symbols owner
                            JOIN symbols member ON member.parent_symbol_id = owner.symbol_id
-                           WHERE owner.name = json_extract(i.metadata_json, '$.receiver')
-                             AND member.name = i.name
+                           WHERE member.name = ?1
                              AND owner.name IS NOT (SELECT parent.name FROM symbols target
                                                     JOIN symbols parent ON parent.symbol_id = target.parent_symbol_id
                                                     WHERE target.symbol_id = ?2)
@@ -6540,6 +6505,28 @@ fn callee_target_kind(parent: &str) -> String {
     )
 }
 
+/// The receiver-chain owners of the pending calls that the callers of `sites` make, or `None` when
+/// no such call has a receiver chain.
+fn receiver_chain_owners_of_sites(
+    conn: &Connection,
+    sites: &[ReferenceSite],
+) -> Result<Option<String>, QueryError> {
+    let callers: BTreeSet<&str> = sites
+        .iter()
+        .map(|site| site.from_symbol_id.as_str())
+        .collect();
+    let callers: Vec<String> = callers.into_iter().map(str::to_string).collect();
+    let scope = "p.from_symbol_id IN (SELECT value FROM json_each(?1))";
+    if !has_typed_receiver_chain_support(conn)
+        || !has_pending_namespace_column(conn)
+        || !pending_receiver_chain_scope_requires_full(conn, scope, &callers)
+    {
+        return Ok(None);
+    }
+    let callers = serde_json::to_string(&callers).expect("string array");
+    receiver_chain_owner_map(conn, "", "", scope, [callers]).map(Some)
+}
+
 /// Names the definitions each callee site can reach: the resolved target, or the definitions a
 /// pending call matches. Several matches are listed, so a call to a common name stays clear.
 fn describe_callee_targets(
@@ -6550,23 +6537,13 @@ fn describe_callee_targets(
                  THEN par.name || '.' ELSE '' END";
     let pending_language = pending_relationship_language_filter("p.kind", "s_from", "s_to");
     let has_pending_namespaces = has_pending_namespace_column(conn);
+    let owners = receiver_chain_owners_of_sites(conn, sites)?;
     let pending_predicate = if has_pending_namespaces {
-        let mut probed_names = HashSet::new();
-        let pending_receiver_chain = sites.iter().any(|site| {
-            if site.to_symbol_name.contains(['.', ':']) {
-                return true;
-            }
-            probed_names.insert(site.to_symbol_name.as_str())
-                && pending_receiver_chain_requires_full_for_target_name(conn, &site.to_symbol_name)
-        });
-        if pending_receiver_chain {
-            pending_target_predicate(conn, "s_to", "s_to_parent")
-        } else {
-            pending_target_predicate_without_typed_receiver_chain(conn, "s_to", "s_to_parent")
-        }
+        pending_target_predicate_for_owners(conn, "s_to", "s_to_parent", owners.as_deref(), "?4")
     } else {
         String::new()
     };
+    let owners = bound_owners(owners.as_deref()).filter(|_| has_pending_namespaces);
     let pending = if has_pending_namespaces {
         format!(
             "UNION
@@ -6605,9 +6582,12 @@ fn describe_callee_targets(
         let Some(line) = site.start_line else {
             continue;
         };
+        let line = line as i64;
+        let site_params: [&dyn rusqlite::ToSql; 4] =
+            [&site.from_symbol_id, &line, &site.to_symbol_name, &owners];
         let targets = stmt
             .query_map(
-                params![site.from_symbol_id, line as i64, site.to_symbol_name],
+                &site_params[..if owners.is_some() { 4 } else { 3 }],
                 |row| {
                     Ok(format!(
                         "`{}` ({}:{})",
@@ -10132,8 +10112,8 @@ impl CallerWalk {
         let mut full_stmt = None;
         let mut unresolved_stmt = None;
         let mut legacy_stmt = None;
-        let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn);
         let root = index_root(conn);
+        let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn, &root);
         let mut includes = crate::reference_report::include_reach::IncludeSteps::new(conn, &root);
         while self.depth < bound && !self.frontier.is_empty() {
             let frontier = std::mem::take(&mut self.frontier);
@@ -10221,8 +10201,8 @@ impl CallerWalk {
                     (legacy_sql, None)
                 };
             let mut stmt = conn.prepare_cached(sql)?;
-            let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn);
             let root = index_root(conn);
+            let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn, &root);
             let mut includes =
                 crate::reference_report::include_reach::IncludeSteps::new(conn, &root);
             for step in level_callers(
@@ -10485,7 +10465,7 @@ fn bound_receiver_chain_owner_sql(param: &str) -> String {
 
 /// The receiver-chain owners of the pending rows `p` that `joins` and `filter` select, as a JSON
 /// object from the pending row id to the owner id, computed with the owner query of
-/// [`pending_target_predicate`]. `ctes` are common table expressions for `joins`, each followed
+/// [`pending_target_predicate_with_receiver_chain_status`]. `ctes` are common table expressions for `joins`, each followed
 /// by a comma. It holds only calls whose chain has two or more names, the only calls the typed
 /// receiver-chain rule reads, and leaves out a call with no owner.
 fn receiver_chain_owner_map(
@@ -12006,9 +11986,10 @@ mod tests {
             &ping_frontier
         ));
 
-        let full = pending_target_predicate(&conn, "s_target", "s_parent");
-        let legacy =
-            pending_target_predicate_without_typed_receiver_chain(&conn, "s_target", "s_parent");
+        let full = pending_target_predicate_with_receiver_chain_status(
+            &conn, "s_target", "s_parent", None,
+        );
+        let legacy = pending_target_predicate_for_owners(&conn, "s_target", "s_parent", None, "?3");
         assert!(full.len() > legacy.len() * 2);
     }
 
@@ -12039,7 +12020,9 @@ mod tests {
         )
         .unwrap();
         let owner = pending_receiver_chain_owner_sql();
-        let inline = pending_target_predicate(&conn, "s_target", "s_parent");
+        let inline = pending_target_predicate_with_receiver_chain_status(
+            &conn, "s_target", "s_parent", None,
+        );
         let bound = bound_receiver_chain_owner_sql("?3");
         let predicate = |owners| {
             pending_target_predicate_for_owners(&conn, "s_target", "s_parent", Some(owners), "?3")
