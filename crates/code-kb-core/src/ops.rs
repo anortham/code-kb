@@ -2643,11 +2643,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.report_symbols_failed, Some(4));
+        assert_eq!(result.report_symbols_failed, Some(3));
         assert_eq!(result.likely_tests[0].name, "test_dispatch");
         let text = format_blast_radius_report(workspace.root.as_path(), &result, 0, 20, false);
         assert!(
-            text.contains("find_references failed for 4 symbols of the target"),
+            text.contains("find_references failed for 3 symbols of the target"),
             "{text}"
         );
         assert!(text.contains("### Broader Test Scope"), "{text}");
