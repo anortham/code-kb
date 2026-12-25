@@ -36,6 +36,10 @@ pub enum QueryError {
 
 pub const MAX_RESULT_LIMIT: usize = 200;
 
+/// The limit of a walk that keeps every row it found, for a caller that joins more rows and cuts
+/// the lists itself.
+pub(crate) const UNCUT: usize = usize::MAX;
+
 pub fn validate_result_limit(limit: usize) -> Result<(), QueryError> {
     if limit > MAX_RESULT_LIMIT {
         return Err(QueryError::InvalidResultLimit(limit));
@@ -3039,15 +3043,54 @@ fn rerank_with(
 const LOW_SIGNAL_KINDS_SQL: &str =
     "'import','variable','parameter','field','property','module','namespace'";
 
+fn is_low_signal_kind(kind: &str) -> bool {
+    LOW_SIGNAL_KINDS_SQL
+        .split(',')
+        .any(|quoted| quoted.trim_matches('\'') == kind)
+}
+
 /// Find tests related to a target symbol by caller relationships, naming pattern, or FTS matching.
 pub fn find_related_tests(
     conn: &Connection,
     target_symbol: &Symbol,
     limit: usize,
 ) -> Result<Vec<Symbol>, QueryError> {
+    let related = related_tests_by_evidence(conn, target_symbol, limit, &|_| true)?;
+    Ok(related
+        .used
+        .into_iter()
+        .chain(related.untied)
+        .chain(related.matched)
+        .take(limit)
+        .collect())
+}
+
+/// The related tests of a symbol by their evidence.
+pub(crate) struct RelatedTests {
+    /// The tests with an indexed call of the symbol, or another use that the index ties to it.
+    pub used: Vec<Symbol>,
+    /// The tests with a read of the name of the symbol that the index does not tie to it.
+    pub untied: Vec<Symbol>,
+    /// The tests that only hold the name in their name, signature, or doc comment.
+    pub matched: Vec<Symbol>,
+}
+
+/// At most `limit` related tests of each evidence that `keep` accepts.
+pub(crate) fn related_tests_by_evidence(
+    conn: &Connection,
+    target_symbol: &Symbol,
+    limit: usize,
+    keep: &dyn Fn(&Symbol) -> bool,
+) -> Result<RelatedTests, QueryError> {
+    let used_only = |used| RelatedTests {
+        used,
+        untied: Vec::new(),
+        matched: Vec::new(),
+    };
     if limit == 0 || DOCUMENTATION_LANGUAGES.contains(&target_symbol.language.as_str()) {
-        return Ok(Vec::new());
+        return Ok(used_only(Vec::new()));
     }
+    let mut matched = Vec::new();
 
     const COLUMNS: &str = "s.symbol_id, s.file_id, s.path, s.language, s.name, s.kind, s.signature, s.doc_comment,
             s.visibility, s.parent_symbol_id, s.start_line, s.start_column, s.end_line, s.end_column,
@@ -3107,10 +3150,10 @@ pub fn find_related_tests(
     {
         for row in rows.flatten() {
             let row = enclosing_test(conn, row)?;
-            if seen_ids.insert(row.symbol_id.clone()) {
+            if keep(&row) && seen_ids.insert(row.symbol_id.clone()) {
                 tests.push(row);
                 if tests.len() >= limit {
-                    return Ok(tests);
+                    return Ok(used_only(tests));
                 }
             }
         }
@@ -3155,10 +3198,10 @@ pub fn find_related_tests(
         {
             for row in rows.flatten() {
                 let row = enclosing_test(conn, row)?;
-                if seen_ids.insert(row.symbol_id.clone()) {
+                if keep(&row) && seen_ids.insert(row.symbol_id.clone()) {
                     tests.push(row);
                     if tests.len() >= limit {
-                        return Ok(tests);
+                        return Ok(used_only(tests));
                     }
                 }
             }
@@ -3178,6 +3221,7 @@ pub fn find_related_tests(
                 OR (?2 = 1 AND {reported_call_language})
                 OR (?3 = 1 AND {reported_name_language}))"
     ))?;
+    let mut untied = Vec::new();
     for site in find_references_for_symbol(
         conn,
         &target_symbol.name,
@@ -3213,18 +3257,31 @@ pub fn find_related_tests(
             .optional()?
         {
             let test = enclosing_test(conn, test)?;
-            if seen_ids.insert(test.symbol_id.clone()) {
-                tests.push(test);
-                if tests.len() >= limit {
-                    return Ok(tests);
-                }
+            if !keep(&test) || !seen_ids.insert(test.symbol_id.clone()) {
+                continue;
+            }
+            if is_name_only {
+                untied.push(test);
+                continue;
+            }
+            tests.push(test);
+            if tests.len() >= limit {
+                break;
             }
         }
     }
 
+    untied.truncate(limit);
+    if tests.len() >= limit {
+        return Ok(RelatedTests {
+            used: tests,
+            untied,
+            matched,
+        });
+    }
+
     // `Flask(...)` runs `Flask.__init__`, so the tests that build the class test its constructor.
     if (target_symbol.kind == "constructor" || target_symbol.name == "__init__")
-        && tests.len() < limit
         && let Some(class) = target_symbol
             .parent_symbol_id
             .as_deref()
@@ -3233,12 +3290,25 @@ pub fn find_related_tests(
             .flatten()
             .filter(|class| class.kind == "class" || class.kind == "struct")
     {
-        for test in find_related_tests(conn, &class, limit - tests.len())? {
-            if seen_ids.insert(test.symbol_id.clone()) {
-                tests.push(test);
-            }
-        }
-        return Ok(tests);
+        let mut related = related_tests_by_evidence(conn, &class, limit - tests.len(), keep)?;
+        related
+            .used
+            .retain(|test| seen_ids.insert(test.symbol_id.clone()));
+        related
+            .untied
+            .retain(|test| seen_ids.insert(test.symbol_id.clone()));
+        related
+            .matched
+            .retain(|test| seen_ids.insert(test.symbol_id.clone()));
+        tests.append(&mut related.used);
+        untied.append(&mut related.untied);
+        untied.truncate(limit);
+        matched.append(&mut related.matched);
+        return Ok(RelatedTests {
+            used: tests,
+            untied,
+            matched,
+        });
     }
 
     let name = &target_symbol.name;
@@ -3248,8 +3318,13 @@ pub fn find_related_tests(
         params![name],
         |row| row.get(0),
     )?;
+    let used = tests;
     if dunder || definitions > 1 {
-        return Ok(tests);
+        return Ok(RelatedTests {
+            used,
+            untied,
+            matched,
+        });
     }
 
     let fts_exists: bool = conn
@@ -3260,7 +3335,6 @@ pub fn find_related_tests(
         )
         .unwrap_or(false);
     let and_q = name_prefix_query(&target_symbol.name);
-    let remaining = limit - tests.len();
     // When the FTS and trigram tables are ready, union them with the indexed test-flag rows so
     // name and signature matching avoids a full table scan of `symbols`. Flagged tests and test
     // containers still check every `signature LIKE` substring; unflagged test-path rows match by
@@ -3294,14 +3368,14 @@ pub fn find_related_tests(
         if let Ok(mut stmt) = conn.prepare(&name_sql) {
             if !and_q.is_empty() {
                 stmt.query_map(
-                    params![name_like, (remaining * 2) as i64, tri_phrase, and_q],
+                    params![name_like, (limit * 2) as i64, tri_phrase, and_q],
                     map_symbol,
                 )
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default()
             } else {
                 stmt.query_map(
-                    params![name_like, (remaining * 2) as i64, tri_phrase],
+                    params![name_like, (limit * 2) as i64, tri_phrase],
                     map_symbol,
                 )
                 .map(|rows| rows.flatten().collect())
@@ -3324,7 +3398,7 @@ pub fn find_related_tests(
         );
         conn.prepare(&name_sql)
             .and_then(|mut stmt| {
-                stmt.query_map(params![name_like, (remaining * 2) as i64], map_symbol)
+                stmt.query_map(params![name_like, (limit * 2) as i64], map_symbol)
                     .map(|rows| rows.flatten().collect())
             })
             .unwrap_or_default()
@@ -3332,15 +3406,19 @@ pub fn find_related_tests(
 
     for row in name_rows {
         let row = enclosing_test(conn, row)?;
-        if seen_ids.insert(row.symbol_id.clone()) {
-            tests.push(row);
-            if tests.len() >= limit {
-                return Ok(tests);
+        if keep(&row) && seen_ids.insert(row.symbol_id.clone()) {
+            matched.push(row);
+            if matched.len() >= limit {
+                return Ok(RelatedTests {
+                    used,
+                    untied,
+                    matched,
+                });
             }
         }
     }
 
-    let remaining = limit - tests.len();
+    let remaining = limit - matched.len();
 
     if remaining > 0 && fts_exists {
         let fts_sql = format!(
@@ -3358,9 +3436,9 @@ pub fn find_related_tests(
         {
             for row in rows.flatten() {
                 let row = enclosing_test(conn, row)?;
-                if seen_ids.insert(row.symbol_id.clone()) {
-                    tests.push(row);
-                    if tests.len() >= limit {
+                if keep(&row) && seen_ids.insert(row.symbol_id.clone()) {
+                    matched.push(row);
+                    if matched.len() >= limit {
                         break;
                     }
                 }
@@ -3368,7 +3446,11 @@ pub fn find_related_tests(
         }
     }
 
-    Ok(tests)
+    Ok(RelatedTests {
+        used,
+        untied,
+        matched,
+    })
 }
 
 /// Renames each row whose parent is a class or another code type to `Owner.name`, so a list of
@@ -4200,6 +4282,17 @@ pub fn find_references_for_symbol_ext(
     )
 }
 
+/// One page of the callees of a symbol.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalleePage {
+    pub sites: Vec<ReferenceSite>,
+    /// The listed callees on all pages.
+    pub total: usize,
+    /// The calls, type uses, and base types that this index ties to no definition, which only
+    /// `include_external` lists.
+    pub untied: usize,
+}
+
 /// Find one bounded, source-ordered page of a symbol's callees and the complete matching count.
 pub fn find_callees_page_scoped(
     conn: &Connection,
@@ -4208,13 +4301,13 @@ pub fn find_callees_page_scoped(
     offset: usize,
     include_external: bool,
     path_filter: Option<&str>,
-) -> Result<(Vec<ReferenceSite>, usize), QueryError> {
+) -> Result<CalleePage, QueryError> {
     validate_result_page(offset, limit)?;
     match get_symbol_by_name(conn, symbol_name, path_filter)? {
-        Some(target) => find_callees_page_internal(
+        Some(target) => callee_page(
             conn,
             &target.name,
-            Some(&target.symbol_id),
+            &target.symbol_id,
             limit,
             offset,
             include_external,
@@ -4238,16 +4331,61 @@ pub fn find_callees_page_for_symbol(
     limit: usize,
     offset: usize,
     include_external: bool,
-) -> Result<(Vec<ReferenceSite>, usize), QueryError> {
+) -> Result<CalleePage, QueryError> {
     validate_result_page(offset, limit)?;
-    find_callees_page_internal(
+    callee_page(
         conn,
         symbol_name,
-        Some(symbol_id),
+        symbol_id,
         limit,
         offset,
         include_external,
     )
+}
+
+fn callee_page(
+    conn: &Connection,
+    symbol_name: &str,
+    symbol_id: &str,
+    limit: usize,
+    offset: usize,
+    include_external: bool,
+) -> Result<CalleePage, QueryError> {
+    let page = |limit, offset, rows| {
+        find_callees_page_internal(conn, symbol_name, Some(symbol_id), limit, offset, rows)
+    };
+    let (sites, total) = page(limit, offset, CalleeRows::listed(include_external))?;
+    let untied = if include_external {
+        0
+    } else {
+        page(0, 0, CalleeRows::Untied)?.1
+    };
+    Ok(CalleePage {
+        sites,
+        total,
+        untied,
+    })
+}
+
+/// The rows that a callee query reads.
+#[derive(Clone, Copy, PartialEq)]
+enum CalleeRows {
+    /// The callees that the index ties to a definition.
+    Tied,
+    /// The callees that the index ties to no definition.
+    Untied,
+    /// Every callee.
+    All,
+}
+
+impl CalleeRows {
+    fn listed(include_external: bool) -> Self {
+        if include_external {
+            Self::All
+        } else {
+            Self::Tied
+        }
+    }
 }
 
 fn find_callees_page_internal(
@@ -4256,9 +4394,9 @@ fn find_callees_page_internal(
     symbol_id: Option<&str>,
     limit: usize,
     offset: usize,
-    include_external: bool,
+    rows: CalleeRows,
 ) -> Result<(Vec<ReferenceSite>, usize), QueryError> {
-    let (cte, reads_owners) = callee_page_cte(conn, include_external, symbol_id);
+    let (cte, reads_owners) = callee_page_cte(conn, rows, symbol_id);
     let owners = if reads_owners {
         receiver_chain_owner_map(
             conn,
@@ -4316,11 +4454,17 @@ fn find_callees_page_internal(
 }
 
 /// The callee sites CTE, and whether it reads the receiver-chain owner map bound as `?3`.
-fn callee_page_cte(
-    conn: &Connection,
-    include_external: bool,
-    symbol_id: Option<&str>,
-) -> (String, bool) {
+fn callee_page_cte(conn: &Connection, rows: CalleeRows, symbol_id: Option<&str>) -> (String, bool) {
+    let include_external = rows == CalleeRows::All;
+    let (tie, pending_name, relationship_rows) = if rows == CalleeRows::Untied {
+        (
+            "NOT EXISTS",
+            "COALESCE(NULLIF(p.target_display_name, ''), p.target_terminal_name)",
+            "AND 0",
+        )
+    } else {
+        ("EXISTS", "p.target_terminal_name", "")
+    };
     let pending_language = pending_relationship_language_filter("p.kind", "s_from", "s_to");
     let mut reads_owners = false;
     let pending_predicate = if include_external || !has_pending_namespace_column(conn) {
@@ -4359,7 +4503,7 @@ fn callee_page_cte(
             format!(
                 "SELECT s_from.name AS from_symbol_name,
                         p.from_symbol_id AS from_symbol_id,
-                        p.target_terminal_name AS to_symbol_name,
+                        {pending_name} AS to_symbol_name,
                         p.kind AS kind,
                         p.path AS path,
                         p.start_line AS start_line,
@@ -4367,7 +4511,7 @@ fn callee_page_cte(
                  FROM pending_relationships p
                  JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id
                  WHERE s_from.name = ?1 AND (?2 IS NULL OR p.from_symbol_id = ?2)
-                   AND EXISTS (
+                   AND {tie} (
                        SELECT 1 FROM symbols s_to
                        LEFT JOIN symbols s_to_parent ON s_to.parent_symbol_id = s_to_parent.symbol_id
                        WHERE s_to.name = p.target_terminal_name
@@ -4403,7 +4547,7 @@ fn callee_page_cte(
          FROM pending_relationships p
          JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id
          WHERE s_from.name = ?1 AND (?2 IS NULL OR p.from_symbol_id = ?2)
-           AND EXISTS (SELECT 1 FROM symbols s_to WHERE s_to.name = p.target_terminal_name
+           AND {tie} (SELECT 1 FROM symbols s_to WHERE s_to.name = p.target_terminal_name
                        AND {pending_language})"
         )
     };
@@ -4423,6 +4567,7 @@ fn callee_page_cte(
              JOIN symbols s_to ON r.to_symbol_id = s_to.symbol_id
              WHERE s_from.name = ?1 AND (?2 IS NULL OR r.from_symbol_id = ?2)
                AND (r.kind != 'calls' OR {relationship_call_language})
+               {relationship_rows}
              UNION ALL
              {pending}
          ), merged_sites AS (
@@ -5733,7 +5878,7 @@ fn find_references_internal(
             symbol_id,
             limit,
             0,
-            include_external,
+            CalleeRows::listed(include_external),
         )
         .map(|(sites, _)| sites);
     }
@@ -9573,7 +9718,9 @@ fn blast_radius_walk_with_options(
     include_low_signal: bool,
     report_tests: &[(usize, TestTarget)],
 ) -> Result<BlastRadiusResult, QueryError> {
-    validate_result_limit(limit)?;
+    if limit != UNCUT {
+        validate_result_limit(limit)?;
+    }
     let max_depth = max_depth.min(MAX_BLAST_DEPTH);
     let mut resolved_seed_symbols = seed_symbols
         .iter()
@@ -10160,10 +10307,11 @@ fn seed_spans(
     Ok(spans.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Whether a member read of `target`'s name (`cls.handle_error` with no call) sits outside
-/// `target` and outside every symbol that starts at a `listed` path and line. The walk follows
-/// calls only, so only the callers report can tie such a read to the target.
-pub(crate) fn has_member_read_outside(
+/// Whether a site of `target`'s name (a member read, a type use, a base type, or a call that julie
+/// did not resolve) sits outside `target` and outside every symbol that starts at a `listed` path
+/// and line. The walk follows the calls that it can tie, so only the callers report can tie such a
+/// site to the target.
+pub(crate) fn has_unlisted_site(
     conn: &Connection,
     target: &Symbol,
     listed: &HashSet<(String, usize)>,
@@ -10175,8 +10323,14 @@ pub(crate) fn has_member_read_outside(
         "SELECT replace(c.path, '\\', '/'), c.start_line
          FROM identifiers i
          LEFT JOIN symbols c ON c.symbol_id = i.containing_symbol_id
-         WHERE i.name = ?1 AND i.kind = 'member_access'
-           AND (i.containing_symbol_id IS NULL OR i.containing_symbol_id != ?2)",
+         WHERE i.name = ?1 AND i.kind NOT IN ('import', 'call')
+           AND (i.containing_symbol_id IS NULL OR i.containing_symbol_id != ?2)
+         UNION ALL
+         SELECT replace(c.path, '\\', '/'), c.start_line
+         FROM pending_relationships p
+         LEFT JOIN symbols c ON c.symbol_id = p.from_symbol_id
+         WHERE p.target_terminal_name = ?1 AND p.kind != 'imports'
+           AND (p.from_symbol_id IS NULL OR p.from_symbol_id != ?2)",
     )?;
     let mut rows = stmt.query(params![target.name, target.symbol_id])?;
     while let Some(row) = rows.next()? {
@@ -10532,7 +10686,9 @@ fn collect_walk(
                 && (is_test
                     || test_container
                     || is_fixture
-                    || (is_test_path(&path) && (in_test_class || names_a_test(&name))));
+                    || (is_test_path(&path)
+                        && !is_low_signal_kind(&kind)
+                        && (in_test_class || names_a_test(&name))));
             if is_seed && !is_test_target {
                 continue;
             }
@@ -11516,7 +11672,7 @@ mod tests {
         )
         .unwrap();
 
-        let (cte, _) = callee_page_cte(&conn, true, None);
+        let (cte, _) = callee_page_cte(&conn, CalleeRows::All, None);
         let mut stmt = conn
             .prepare(&format!(
                 "EXPLAIN QUERY PLAN {cte}

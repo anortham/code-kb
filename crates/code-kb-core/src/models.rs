@@ -509,6 +509,15 @@ pub struct ContextSlice {
     /// Direct and related tests, supplemented by the impact walk when space permits.
     #[serde(default)]
     pub tests: Vec<CallingTest>,
+    /// The tests of the impact walk that `tests` has no place for.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tests_left_out: usize,
+    /// The impact walk stopped at the 200-row ceiling, so `tests_left_out` is a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tests_left_out_cut: bool,
+    /// More tests use the name of the target than `tests` has places for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_related_tests: bool,
     #[serde(default)]
     pub open_ends: Vec<OpenEnd>,
     /// The markers that at least two thirds of the target's siblings carry.
@@ -689,6 +698,10 @@ pub struct ImpactedSymbol {
     /// Why a row that the callers report found, not the walk, is impacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[cfg(test)]

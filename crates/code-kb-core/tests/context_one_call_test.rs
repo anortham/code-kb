@@ -434,3 +434,134 @@ def test_non_wsgi_error_handler():
         "{other:#?}"
     );
 }
+
+#[test]
+fn a_test_that_only_shares_the_name_follows_the_tests_that_reach_the_target_and_says_so() {
+    let slice = context_of(
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            (
+                "tests/conftest.py",
+                "class Actions:\n    def __init__(self, client):\n        self._client = client\n\n    def login(self):\n        return self._client.post()\n",
+            ),
+            (
+                "tests/test_login.py",
+                "from conftest import Actions\n\n\ndef test_login(raw):\n    actions = Actions(raw)\n    assert actions.login()\n",
+            ),
+            (
+                "tests/test_other.py",
+                "def test_client_opens(thing):\n    assert thing\n",
+            ),
+        ],
+        "tests/conftest.py",
+        "_client",
+    );
+
+    let tests: Vec<(&str, Option<&str>)> = slice
+        .tests
+        .iter()
+        .map(|test| (test.name.as_str(), test.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("test_login", Some("indirect caller [depth 2]")),
+            ("test_client_opens", Some("name or text match only")),
+        ]
+    );
+}
+
+#[test]
+fn a_context_counts_the_indirect_tests_that_it_leaves_out() {
+    let tests: String = (0..14)
+        .map(|index| format!("def test_case_{index}():\n    assert outer() is None\n\n\n"))
+        .collect();
+    let test_file = format!("from app.core import outer\n\n\n{tests}");
+    let slice = context_of(
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            (
+                "src/app/core.py",
+                "def inner():\n    return None\n\n\ndef outer():\n    return inner()\n",
+            ),
+            ("tests/test_core.py", &test_file),
+        ],
+        "src/app/core.py",
+        "inner",
+    );
+
+    assert_eq!(slice.tests.len(), 10);
+    assert_eq!(slice.tests_left_out, 4);
+    let text = format_context_slices(&[slice]);
+    assert!(
+        text.contains("… 4 more indirect test rows; blast_radius lists them.\n"),
+        "{text}"
+    );
+}
+
+fn context_of_a_function_that_tests_reach(test_file: &str) -> ContextSlice {
+    context_of(
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            (
+                "src/app/core.py",
+                "def inner():\n    return None\n\n\ndef outer():\n    return inner()\n",
+            ),
+            ("tests/test_core.py", test_file),
+        ],
+        "src/app/core.py",
+        "inner",
+    )
+}
+
+#[test]
+fn a_context_counts_every_indirect_test_past_the_largest_page() {
+    let tests: String = (0..230)
+        .map(|index| format!("def test_case_{index}(ready):\n    assert ready is None\n\n\n"))
+        .collect();
+    let slice = context_of_a_function_that_tests_reach(&format!(
+        "import pytest\n\nfrom app.core import outer\n\n\n@pytest.fixture\ndef ready():\n    return outer()\n\n\n{tests}"
+    ));
+
+    assert_eq!(slice.tests.len(), 10);
+    assert_eq!(slice.tests_left_out, 220);
+    assert!(!slice.tests_left_out_cut);
+}
+
+#[test]
+fn a_context_says_at_least_when_the_walk_stops_at_the_ceiling() {
+    let tests: String = (0..230)
+        .map(|index| format!("def test_case_{index}():\n    assert outer() is None\n\n\n"))
+        .collect();
+    let slice =
+        context_of_a_function_that_tests_reach(&format!("from app.core import outer\n\n\n{tests}"));
+
+    assert!(slice.tests_left_out_cut);
+    let text = format_context_slices(&[slice]);
+    assert!(
+        text.contains("… at least 189 more indirect test rows;"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_test_that_reads_another_definition_of_the_name_is_no_test_of_the_target() {
+    let slice = context_of(
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            ("src/app/auth.py", "def register():\n    return None\n"),
+            (
+                "src/app/tags.py",
+                "class Serializer:\n    def register(self, tag):\n        return tag\n",
+            ),
+            (
+                "tests/test_tags.py",
+                "from app.tags import Serializer\n\n\ndef test_duplicate_tag():\n    s = Serializer()\n    check = s.register\n    assert check(1)\n",
+            ),
+        ],
+        "src/app/auth.py",
+        "register",
+    );
+
+    assert!(slice.tests.is_empty(), "{:?}", slice.tests);
+}

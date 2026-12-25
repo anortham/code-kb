@@ -779,7 +779,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 SymbolSelector::Name(name) => {
                     let path = rel_path;
                     if paged {
-                        let (refs, total) = queries::find_callees_page_scoped(
+                        let page = queries::find_callees_page_scoped(
                             &conn,
                             &name,
                             args.limit,
@@ -787,7 +787,7 @@ fn main() -> anyhow::Result<ExitCode> {
                             args.include_external,
                             path.as_deref(),
                         )?;
-                        (name, refs, Some(total))
+                        (name, page.sites, Some((page.total, page.untied)))
                     } else {
                         let refs = code_kb_core::find_references_scoped(
                             &conn,
@@ -809,7 +809,7 @@ fn main() -> anyhow::Result<ExitCode> {
                         args.file.as_deref(),
                     )?;
                     if paged {
-                        let (refs, total) = queries::find_callees_page_for_symbol(
+                        let page = queries::find_callees_page_for_symbol(
                             &conn,
                             &selected.name,
                             &selected.symbol_id,
@@ -817,7 +817,7 @@ fn main() -> anyhow::Result<ExitCode> {
                             args.offset,
                             args.include_external,
                         )?;
-                        (selected.name, refs, Some(total))
+                        (selected.name, page.sites, Some((page.total, page.untied)))
                     } else {
                         let refs = find_references_for_symbol_ext(
                             &conn,
@@ -835,9 +835,9 @@ fn main() -> anyhow::Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&refs)?);
             } else if args.limit == 0 {
                 print!("{ZERO_LIMIT_NOTICE}");
-            } else if let Some(total) = page_total {
+            } else if let Some((total, untied)) = page_total {
                 print!(
-                    "{}",
+                    "{}{}",
                     code_kb_core::formatters::format_references_window(
                         &target,
                         &refs,
@@ -845,7 +845,8 @@ fn main() -> anyhow::Result<ExitCode> {
                         args.limit,
                         args.offset,
                         total,
-                    )
+                    ),
+                    code_kb_core::formatters::untied_callees_line(untied)
                 );
             } else {
                 print!(

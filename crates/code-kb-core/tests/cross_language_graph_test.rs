@@ -640,7 +640,7 @@ fn pending_type_usages_and_instantiations_do_not_cross_language_graph_edges() {
         "{dependencies:?}"
     );
 
-    let (callee_sites, _) = code_kb_core::queries::find_callees_page_for_symbol(
+    let callee_sites = code_kb_core::queries::find_callees_page_for_symbol(
         &conn,
         &csharp_test.name,
         &csharp_test.symbol_id,
@@ -648,7 +648,8 @@ fn pending_type_usages_and_instantiations_do_not_cross_language_graph_edges() {
         0,
         false,
     )
-    .unwrap();
+    .unwrap()
+    .sites;
     assert!(
         callee_sites.iter().any(|site| {
             site.target

@@ -518,6 +518,36 @@ fn reference_pages_retrieve_folded_rows_with_cli_and_mcp_parity() {
 }
 
 #[test]
+fn a_callee_list_counts_the_uses_that_the_index_ties_to_no_definition() {
+    let repo = code_kb_core::safe_tempdir();
+    let root = repo.path();
+    std::fs::write(
+        root.join("app.py"),
+        "import json\n\n\nclass Scale:\n    def fits(self):\n        return True\n\n\ndef caller(first: Scale, second: Scale, store):\n    store.save(first.fits() and second.fits())\n    return json.dumps({})\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = 'app'\n").unwrap();
+    let arguments = ["refs", "caller", "--direction", "callees"];
+    let notice = "Not listed: 2 more uses that the index ties to no definition, such as a library call or a library base type. Set include_external to list them.\n";
+
+    let listed = String::from_utf8(cli(root, &arguments).stdout).unwrap();
+    let all = [&arguments[..], &["--include-external"]].concat();
+    let complete = String::from_utf8(cli(root, &all).stdout).unwrap();
+    let mut mcp = McpSession::start(root);
+    let result = mcp.call(
+        root,
+        "find_references",
+        json!({"symbol_name": "caller", "direction": "callees"}),
+    );
+
+    assert!(listed.contains("(1 found)"), "{listed}");
+    assert!(listed.ends_with(notice), "{listed}");
+    assert!(complete.contains("(4 found)"), "{complete}");
+    assert!(!complete.contains("Not listed"), "{complete}");
+    assert_eq!(result_text(&result), listed);
+}
+
+#[test]
 fn callee_pages_past_200_are_bounded_and_retrievable_by_name_and_id() {
     let repo = many_callee_repo();
     let root = repo.path();
