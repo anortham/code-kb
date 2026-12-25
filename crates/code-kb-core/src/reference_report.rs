@@ -649,6 +649,24 @@ const PYTHON_IMPORT_ROWS_SQL: &str = "SELECT COALESCE(signature, ''),
        AND (name = ?2 OR json_extract(metadata_json, '$.alias') = ?2
             OR json_extract(metadata_json, '$.local_name') = ?2)";
 
+/// The Python imports of a name that a line can see: an import inside a function binds the name only
+/// in that function. The third column counts the functions around the import, so the highest count
+/// is the nearest binding.
+const PYTHON_VISIBLE_IMPORTS_SQL: &str =
+    "SELECT COALESCE(json_extract(s.metadata_json, '$.source'), ''),
+            COALESCE(s.signature, '') LIKE 'from %',
+            (SELECT COUNT(*) FROM symbols f
+             WHERE f.path = s.path AND f.kind IN ('function', 'method', 'constructor')
+               AND f.start_line < s.start_line AND f.end_line >= s.start_line)
+     FROM symbols s
+     WHERE s.kind = 'import' AND s.path = ?1 AND json_valid(s.metadata_json)
+       AND (s.name = ?2 OR json_extract(s.metadata_json, '$.alias') = ?2
+            OR json_extract(s.metadata_json, '$.local_name') = ?2)
+       AND NOT EXISTS (SELECT 1 FROM symbols f
+             WHERE f.path = s.path AND f.kind IN ('function', 'method', 'constructor')
+               AND f.start_line < s.start_line AND f.end_line >= s.start_line
+               AND NOT (?3 BETWEEN f.start_line AND f.end_line))";
+
 const PENDING_IMPORT_MODULES_SQL: &str = "SELECT target_namespace_json FROM pending_relationships
      WHERE kind = 'imports' AND path = ?1 AND target_terminal_name = ?2";
 
@@ -5175,6 +5193,67 @@ impl<'a> Accounting<'a> {
         Ok(external)
     }
 
+    /// The import that binds the first name of a Python receiver to a module outside the index. A
+    /// value from a module that the file names in a string stays undecided: a test that writes the
+    /// module at run time can build a project class in it.
+    fn python_external_binding(
+        &mut self,
+        row: &NameRow,
+    ) -> Result<Option<(String, String)>, QueryError> {
+        let head = row
+            .chain
+            .as_ref()
+            .and_then(|chain| chain.first())
+            .map(String::as_str)
+            .filter(|head| is_plain_identifier(head))
+            .or_else(|| row.qualifier());
+        let Some(head) = head.filter(|head| !SELF_RECEIVERS.contains(head)) else {
+            return Ok(None);
+        };
+        let imports = self.with_statement(PYTHON_VISIBLE_IMPORTS_SQL, |stmt| {
+            stmt.query_map(params![row.path, head, row.line as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+        })?;
+        let nearest = imports.iter().map(|(_, _, depth)| *depth).max();
+        let mut first = None;
+        for (source, imports_item, depth) in &imports {
+            if Some(*depth) != nearest || source.is_empty() {
+                continue;
+            }
+            if !self.python_source_is_external(source)? {
+                return Ok(None);
+            }
+            let is_module_value =
+                *imports_item || row.chain.as_ref().is_some_and(|chain| chain.len() > 1);
+            if is_module_value && self.python_file_quotes_module(&row.path, source)? {
+                return Ok(None);
+            }
+            first.get_or_insert_with(|| source.clone());
+        }
+        Ok(first.map(|source| (head.to_string(), source)))
+    }
+
+    fn python_file_quotes_module(&mut self, path: &str, module: &str) -> Result<bool, QueryError> {
+        let key = format!("python-quoted:{path}:{module}");
+        if let Some(known) = self.external_sources.get(&key) {
+            return Ok(*known);
+        }
+        let quoted = std::fs::read_to_string(self.root.join(path)).is_ok_and(|text| {
+            ['"', '\''].iter().any(|quote| {
+                text.contains(&format!("{quote}{module}{quote}"))
+                    || text.contains(&format!("{quote}{module}.py{quote}"))
+            })
+        });
+        self.external_sources.insert(key, quoted);
+        Ok(quoted)
+    }
+
     /// The import that binds the qualifier of the call to a module outside the index; for a
     /// JavaScript use, the first name written (`z` of `z.core.f()`, or `name` itself).
     fn external_binding(
@@ -5182,6 +5261,9 @@ impl<'a> Accounting<'a> {
         row: &NameRow,
         name: &str,
     ) -> Result<Option<(String, String)>, QueryError> {
+        if row.language == "python" {
+            return self.python_external_binding(row);
+        }
         let javascript = language_family(&row.language) == "js";
         let imported_head = match row.chain.as_ref() {
             Some(chain) if javascript => {
@@ -5263,8 +5345,6 @@ impl<'a> Accounting<'a> {
         for source in &sources {
             let external = if javascript {
                 self.js_source_is_external(&row.path, source)?
-            } else if row.language == "python" {
-                self.python_source_is_external(source)?
             } else {
                 self.source_is_external(&row.language, source)?
             };

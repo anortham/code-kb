@@ -13097,3 +13097,54 @@ fn fsharp_tuple_parameters_keep_annotations_and_measure_ends_at_its_declaration(
         ]
     );
 }
+
+const PY_FUNCTION_IMPORTS: &[(&str, &str)] = &[
+    (
+        "shop/app.py",
+        "class App:\n    def __init__(self):\n        self.root = \"/\"\n\n\ncurrent = App()\n",
+    ),
+    ("shop/__init__.py", ""),
+    (
+        "tests/test_scopes.py",
+        "def test_first():\n    from first_vendor import app\n\n    assert app.root == \"1\"\n\n\ndef test_second():\n    from second_vendor import app\n\n    assert app.root == \"2\"\n\n\ndef test_project():\n    from shop.app import current as app\n\n    assert app.root == \"3\"\n",
+    ),
+    (
+        "tests/test_written.py",
+        "def test_from(tmp_path):\n    (tmp_path / \"written_app.py\").write_text(\"\")\n    from written_app import app\n\n    assert app.root == \"4\"\n\n\ndef test_package(tmp_path, purge):\n    app = tmp_path / \"written_package\"\n    purge(\"written_package\")\n    import written_package\n\n    assert written_package.app.root == \"5\"\n\n\ndef test_other():\n    from first_vendor import app\n\n    assert app.root == \"6\"\n",
+    ),
+];
+
+#[test]
+fn a_python_receiver_uses_the_import_of_its_own_function() {
+    let repo = scanned_repo(PY_FUNCTION_IMPORTS);
+    let report = report(&repo, "App.root", None);
+    let path = "tests/test_scopes.py";
+
+    for (value, module) in [("\"1\"", "first_vendor"), ("\"2\"", "second_vendor")] {
+        assert_site(
+            &report,
+            path,
+            line_of(&repo, path, value),
+            SiteLabel::Excluded,
+            &format!("receiver `app` is imported from `{module}`"),
+        );
+    }
+    assert_not_excluded(&report, path, line_of(&repo, path, "\"3\""));
+}
+
+#[test]
+fn a_python_value_from_a_module_that_the_file_names_in_a_string_is_not_excluded() {
+    let repo = scanned_repo(PY_FUNCTION_IMPORTS);
+    let report = report(&repo, "App.root", None);
+    let path = "tests/test_written.py";
+
+    assert_not_excluded(&report, path, line_of(&repo, path, "\"4\""));
+    assert_not_excluded(&report, path, line_of(&repo, path, "\"5\""));
+    assert_site(
+        &report,
+        path,
+        line_of(&repo, path, "\"6\""),
+        SiteLabel::Excluded,
+        "receiver `app` is imported from `first_vendor`",
+    );
+}

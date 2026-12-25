@@ -1227,3 +1227,31 @@ fn a_renamed_method_read_through_a_project_typed_receiver_stays_proven() {
         "lost the proven stale read of the project-typed receiver: {change:?}"
     );
 }
+
+#[test]
+fn a_removed_python_attribute_lists_a_read_from_a_module_that_a_test_writes() {
+    let test = "def test_first():\n    from first_vendor import app\n\n    assert app.root == 1\n\n\ndef test_written(tmp_path):\n    (tmp_path / \"written_app.py\").write_text(\"\")\n    from written_app import app\n\n    assert app.root == 1\n";
+    let repo = committed_repo(&[
+        (
+            "shop.py",
+            "class App:\n    def __init__(self):\n        self.root = 1\n",
+        ),
+        ("test_shop.py", test),
+    ]);
+    write(
+        &repo.root,
+        "shop.py",
+        "class App:\n    def __init__(self):\n        pass\n",
+    );
+
+    let check = check(&repo);
+    let change = changed(&check, "App");
+    let listed: Vec<_> = change
+        .proven
+        .iter()
+        .chain(&change.likely)
+        .map(|site| (site.path.as_str(), site.line))
+        .collect();
+
+    assert_eq!(listed, [("test_shop.py", 11)]);
+}
