@@ -3173,18 +3173,17 @@ pub(crate) fn related_tests_by_evidence(
 
     // julie resolves call edges inside one file only; every cross-file caller is a pending edge
     let remaining = limit - tests.len();
+    let mut known_owners = None;
     if remaining > 0 && has_pending_namespace_column(conn) {
         let pending_language = pending_relationship_language_filter("p.kind", "s_from", "s_target");
-        let pending_receiver_chain =
-            if pending_receiver_chain_requires_full_for_target_name(conn, &target_symbol.name) {
-                pending_target_predicate(conn, "s_target", "s_target_parent")
-            } else {
-                pending_target_predicate_without_typed_receiver_chain(
-                    conn,
-                    "s_target",
-                    "s_target_parent",
-                )
-            };
+        let owners = receiver_chain_owners_for_target_name(conn, &target_symbol.name)?;
+        let pending_receiver_chain = pending_target_predicate_for_owners(
+            conn,
+            "s_target",
+            "s_target_parent",
+            owners.as_deref(),
+            "?3",
+        );
         let pending_sql = format!(
             "SELECT DISTINCT {COLUMNS}
      FROM pending_relationships p
@@ -3202,11 +3201,15 @@ pub(crate) fn related_tests_by_evidence(
             pred = pending_receiver_chain
         );
 
-        if let Ok(mut stmt) = conn.prepare(&pending_sql)
-            && let Ok(rows) = stmt.query_map(
-                params![target_symbol.symbol_id, remaining as i64],
-                map_symbol,
-            )
+        let params: [&dyn rusqlite::ToSql; 3] =
+            [&target_symbol.symbol_id, &(remaining as i64), &owners];
+        let bound = if bound_owners(owners.as_deref()).is_some() {
+            3
+        } else {
+            2
+        };
+        if let Ok(mut stmt) = conn.prepare_cached(&pending_sql)
+            && let Ok(rows) = stmt.query_map(&params[..bound], map_symbol)
         {
             for row in rows.flatten() {
                 let row = enclosing_test(conn, row)?;
@@ -3218,6 +3221,7 @@ pub(crate) fn related_tests_by_evidence(
                 }
             }
         }
+        known_owners = Some(owners);
     }
 
     // A test that reads or assigns the symbol (`app.wsgi_app = ...`) has no call edge.
@@ -3234,12 +3238,14 @@ pub(crate) fn related_tests_by_evidence(
                 OR (?3 = 1 AND {reported_name_language}))"
     ))?;
     let mut untied = Vec::new();
-    for site in find_references_for_symbol(
+    for site in find_references_with_owners(
         conn,
         &target_symbol.name,
         "callers",
         MAX_RESULT_LIMIT,
-        &target_symbol.symbol_id,
+        Some(&target_symbol.symbol_id),
+        false,
+        known_owners,
     )
     .unwrap_or_default()
     {
@@ -4408,34 +4414,39 @@ fn find_callees_page_internal(
     offset: usize,
     rows: CalleeRows,
 ) -> Result<(Vec<ReferenceSite>, usize), QueryError> {
-    let (cte, reads_owners) = callee_page_cte(conn, rows, symbol_id);
+    let reads_owners = rows != CalleeRows::All
+        && has_pending_namespace_column(conn)
+        && has_typed_receiver_chain_support(conn)
+        && symbol_id.is_none_or(|source_id| {
+            pending_receiver_chain_requires_full_for_source(conn, source_id)
+        });
     let owners = if reads_owners {
-        receiver_chain_owner_map(
+        Some(receiver_chain_owner_map(
             conn,
             "",
             "",
             "s_from.name = ?1 AND (?2 IS NULL OR p.from_symbol_id = ?2)",
             params![symbol_name, symbol_id],
-        )?
+        )?)
     } else {
-        "{}".to_string()
+        None
     };
-    let count_sql = format!("{cte} SELECT COUNT(*) FROM merged_sites");
-    let total: i64 = if reads_owners {
-        conn.query_row(&count_sql, params![symbol_name, symbol_id, owners], |row| {
-            row.get(0)
-        })?
+    let cte = callee_page_cte(conn, rows, owners.as_deref());
+    let count_params: [&dyn rusqlite::ToSql; 3] = [&symbol_name, &symbol_id, &owners];
+    let bound = if bound_owners(owners.as_deref()).is_some() {
+        3
     } else {
-        conn.query_row(&count_sql, params![symbol_name, symbol_id], |row| {
-            row.get(0)
-        })?
+        2
     };
+    let total: i64 = conn
+        .prepare_cached(&format!("{cte} SELECT COUNT(*) FROM merged_sites"))?
+        .query_row(&count_params[..bound], |row| row.get(0))?;
     let total = total as usize;
     if limit == 0 || offset > i64::MAX as usize {
         return Ok((Vec::new(), total));
     }
 
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "{cte}
          SELECT from_symbol_name, from_symbol_id, to_symbol_name, kind, path,
                 start_line, start_column
@@ -4465,8 +4476,8 @@ fn find_callees_page_internal(
     Ok((sites, total))
 }
 
-/// The callee sites CTE, and whether it reads the receiver-chain owner map bound as `?3`.
-fn callee_page_cte(conn: &Connection, rows: CalleeRows, symbol_id: Option<&str>) -> (String, bool) {
+/// The callee sites CTE. It reads the receiver-chain owner map from `?3` when `owners` holds one.
+fn callee_page_cte(conn: &Connection, rows: CalleeRows, owners: Option<&str>) -> String {
     let include_external = rows == CalleeRows::All;
     let (tie, pending_name, relationship_rows) = if rows == CalleeRows::Untied {
         (
@@ -4478,25 +4489,10 @@ fn callee_page_cte(conn: &Connection, rows: CalleeRows, symbol_id: Option<&str>)
         ("EXISTS", "p.target_terminal_name", "")
     };
     let pending_language = pending_relationship_language_filter("p.kind", "s_from", "s_to");
-    let mut reads_owners = false;
     let pending_predicate = if include_external || !has_pending_namespace_column(conn) {
         String::new()
     } else {
-        let pending_receiver_chain = symbol_id.is_none_or(|source_id| {
-            pending_receiver_chain_requires_full_for_source(conn, source_id)
-        });
-        if pending_receiver_chain {
-            reads_owners = has_typed_receiver_chain_support(conn);
-            pending_target_predicate_with_receiver_chain_owner(
-                conn,
-                "s_to",
-                "s_to_parent",
-                &bound_receiver_chain_owner_sql("?3"),
-                None,
-            )
-        } else {
-            pending_target_predicate_without_typed_receiver_chain(conn, "s_to", "s_to_parent")
-        }
+        pending_target_predicate_for_owners(conn, "s_to", "s_to_parent", owners, "?3")
     };
     let pending = if has_pending_namespace_column(conn) {
         if include_external {
@@ -4589,7 +4585,7 @@ fn callee_page_cte(conn: &Connection, rows: CalleeRows, symbol_id: Option<&str>)
              GROUP BY from_symbol_name, from_symbol_id, to_symbol_name, kind, path, start_line
          )"
     );
-    (cte, reads_owners)
+    cte
 }
 
 /// SQL expression ranking a candidate path against the call site `p.path`:
@@ -5344,25 +5340,29 @@ fn pending_target_predicate_without_typed_receiver_chain(
     pending_target_predicate_without_typed_receiver_chain_for(conn, target, parent, None)
 }
 
-/// [`pending_target_predicate`] with the receiver-chain owner of the pending row `p` read from
-/// `receiver_chain_owner`, an expression over values that [`pending_receiver_chain_owners`]
-/// computed with the same owner query. Inline, SQLite computes the owner once for each read of
-/// the owner walk, which made one walk level over `json.hpp` take a minute.
-fn pending_target_predicate_with_receiver_chain_owner(
+/// The receiver-chain owner map that a query must bind: none when the scope has no receiver chain
+/// or when no chain has an owner.
+fn bound_owners(owners: Option<&str>) -> Option<&str> {
+    owners.filter(|map| *map != "{}")
+}
+
+/// [`pending_target_predicate`] for the receiver-chain `owners` of its scope, or `None` when no
+/// call of the scope has a receiver chain. The predicate reads the map from `parameter` only when
+/// [`bound_owners`] has one, because SQLite needs a long time to compile the owner query.
+fn pending_target_predicate_for_owners(
     conn: &Connection,
     target: &str,
     parent: &str,
-    receiver_chain_owner: &str,
-    typed_receivers_cte: Option<&str>,
+    owners: Option<&str>,
+    parameter: &str,
 ) -> String {
-    pending_target_predicate_builder(
-        conn,
-        target,
-        parent,
-        None,
-        ChainMode::Bound(receiver_chain_owner),
-        typed_receivers_cte,
-    )
+    let owner = bound_receiver_chain_owner_sql(parameter);
+    let mode = match (owners, bound_owners(owners)) {
+        (None, _) => ChainMode::Legacy,
+        (Some(_), None) => ChainMode::Unresolved,
+        (Some(_), Some(_)) => ChainMode::Bound(&owner),
+    };
+    pending_target_predicate_builder(conn, target, parent, None, mode, None)
 }
 
 pub(crate) fn pending_target_predicate_with_receiver_chain_status(
@@ -5402,6 +5402,9 @@ pub(crate) fn pending_target_predicate_for_judge(
 enum ChainMode<'a> {
     Legacy,
     Inline,
+    // The owner comes from an expression over values that `pending_receiver_chain_owners` computed
+    // with the same owner query. Inline, SQLite computes the owner once for each read of the owner
+    // walk, which made one walk level over `json.hpp` take a minute.
     Bound(&'a str),
     // A complete owner map is empty. Keep the multi-segment guard on single receivers.
     Unresolved,
@@ -5885,6 +5888,28 @@ fn find_references_internal(
     symbol_id: Option<&str>,
     include_external: bool,
 ) -> Result<Vec<ReferenceSite>, QueryError> {
+    find_references_with_owners(
+        conn,
+        symbol_name,
+        direction,
+        limit,
+        symbol_id,
+        include_external,
+        None,
+    )
+}
+
+/// [`find_references_internal`] for a caller that already read the receiver-chain owners of the
+/// calls to `symbol_name`.
+fn find_references_with_owners(
+    conn: &Connection,
+    symbol_name: &str,
+    direction: &str,
+    limit: usize,
+    symbol_id: Option<&str>,
+    include_external: bool,
+    known_owners: Option<Option<String>>,
+) -> Result<Vec<ReferenceSite>, QueryError> {
     if direction == "callees" {
         return find_callees_page_internal(
             conn,
@@ -5896,14 +5921,19 @@ fn find_references_internal(
         )
         .map(|(sites, _)| sites);
     }
-    let mut sites = find_direct_references(conn, symbol_name, limit, symbol_id)?;
+    let mut sites = find_direct_references(conn, symbol_name, limit, symbol_id, known_owners)?;
     let class = match symbol_id.filter(|_| direction == "callers") {
         Some(id) => constructed_class(conn, id)?,
         None => None,
     };
     if let Some((class_id, class_name)) = class.filter(|_| sites.len() < limit) {
-        let mut builds =
-            find_direct_references(conn, &class_name, limit - sites.len(), Some(&class_id))?;
+        let mut builds = find_direct_references(
+            conn,
+            &class_name,
+            limit - sites.len(),
+            Some(&class_id),
+            None,
+        )?;
         builds.retain(|site| site.kind == "calls");
         sites.extend(builds);
         sites.sort_by(|a, b| {
@@ -6299,6 +6329,7 @@ fn find_direct_references(
     symbol_name: &str,
     limit: usize,
     symbol_id: Option<&str>,
+    known_owners: Option<Option<String>>,
 ) -> Result<Vec<ReferenceSite>, QueryError> {
     let mut results = Vec::new();
 
@@ -6341,18 +6372,19 @@ fn find_direct_references(
         let remaining = limit - results.len();
         if has_pending_namespace_column(conn) {
             if let Some(sid) = symbol_id {
-                let pred =
-                    if pending_receiver_chain_requires_full_for_target_name(conn, symbol_name) {
-                        pending_target_predicate(conn, "s_target", "s_target_parent")
-                    } else {
-                        pending_target_predicate_without_typed_receiver_chain(
-                            conn,
-                            "s_target",
-                            "s_target_parent",
-                        )
-                    };
-                let mut pending_stmt = conn.prepare(
-                    &format!("SELECT s_from.name AS from_name,
+                let owners = match known_owners {
+                    Some(known) => known,
+                    None => receiver_chain_owners_for_target_name(conn, symbol_name)?,
+                };
+                let pred = pending_target_predicate_for_owners(
+                    conn,
+                    "s_target",
+                    "s_target_parent",
+                    owners.as_deref(),
+                    "?4",
+                );
+                let mut pending_stmt = conn.prepare_cached(&format!(
+                    "SELECT s_from.name AS from_name,
                             p.from_symbol_id,
                             p.target_terminal_name AS to_name,
                             p.kind,
@@ -6365,24 +6397,30 @@ fn find_direct_references(
                      LEFT JOIN symbols s_target_parent ON s_target.parent_symbol_id = s_target_parent.symbol_id
                       WHERE p.target_terminal_name = ?1
                         AND {pred}
-                      LIMIT ?2"),
-                )?;
+                      LIMIT ?2"
+                ))?;
 
-                let p_rows =
-                    pending_stmt.query_map(params![symbol_name, remaining as i64, sid], |row| {
-                        Ok(ReferenceSite {
-                            from_symbol_name: row.get(0)?,
-                            from_symbol_id: row.get(1)?,
-                            to_symbol_name: row.get(2)?,
-                            kind: row.get(3)?,
-                            path: row.get::<_, String>(4)?.replace('\\', "/"),
-                            start_line: Some(row.get::<_, i64>(5)? as usize),
-                            start_column: row.get::<_, Option<i64>>(6)?.map(|v| v as usize),
-                            occurrences: None,
-                            target: None,
-                            enclosing_symbol_name: None,
-                        })
-                    })?;
+                let params: [&dyn rusqlite::ToSql; 4] =
+                    [&symbol_name, &(remaining as i64), &sid, &owners];
+                let bound = if bound_owners(owners.as_deref()).is_some() {
+                    4
+                } else {
+                    3
+                };
+                let p_rows = pending_stmt.query_map(&params[..bound], |row| {
+                    Ok(ReferenceSite {
+                        from_symbol_name: row.get(0)?,
+                        from_symbol_id: row.get(1)?,
+                        to_symbol_name: row.get(2)?,
+                        kind: row.get(3)?,
+                        path: row.get::<_, String>(4)?.replace('\\', "/"),
+                        start_line: Some(row.get::<_, i64>(5)? as usize),
+                        start_column: row.get::<_, Option<i64>>(6)?.map(|v| v as usize),
+                        occurrences: None,
+                        target: None,
+                        enclosing_symbol_name: None,
+                    })
+                })?;
                 for r in p_rows {
                     results.push(r?);
                 }
@@ -6966,32 +7004,21 @@ pub fn find_callee_signatures(
     }
 
     let mut owners = None;
-    let pending_predicate = if has_pending_namespace_column(conn) {
-        let pending_receiver_chain = signatures.len() < limit
-            && pending_receiver_chain_requires_full_for_source(conn, symbol_id);
-        if pending_receiver_chain {
-            if has_typed_receiver_chain_support(conn) {
-                owners = Some(receiver_chain_owner_map(
-                    conn,
-                    "",
-                    "",
-                    "s_from.name = ?1 AND p.from_symbol_id = ?2",
-                    params![symbol_name, symbol_id],
-                )?);
-            }
-            pending_target_predicate_with_receiver_chain_owner(
+    let pending_predicate = if signatures.len() < limit && has_pending_namespace_column(conn) {
+        if pending_receiver_chain_requires_full_for_source(conn, symbol_id) {
+            owners = Some(receiver_chain_owner_map(
                 conn,
-                "s_to",
-                "s_parent",
-                &bound_receiver_chain_owner_sql("?4"),
-                None,
-            )
-        } else {
-            pending_target_predicate_without_typed_receiver_chain(conn, "s_to", "s_parent")
+                "",
+                "",
+                "s_from.name = ?1 AND p.from_symbol_id = ?2",
+                params![symbol_name, symbol_id],
+            )?);
         }
+        pending_target_predicate_for_owners(conn, "s_to", "s_parent", owners.as_deref(), "?4")
     } else {
         String::new()
     };
+    let owners = bound_owners(owners.as_deref());
     if signatures.len() < limit {
         let remaining = (limit - signatures.len()) * 2;
         let pending_language = pending_relationship_language_filter("p.kind", "s_from", "s_to");
@@ -7006,7 +7033,7 @@ pub fn find_callee_signatures(
                    AND {kind}
                     AND {pred}
                  LIMIT ?3", kind = callee_target_kind("s_parent"), pred = pending_predicate, pending_language = pending_language, return_type = return_type);
-            let mut p_stmt = conn.prepare(&pending_sql)?;
+            let mut p_stmt = conn.prepare_cached(&pending_sql)?;
             let map_row = |row: &rusqlite::Row<'_>| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -7087,14 +7114,21 @@ pub fn find_callee_signatures(
                  LIMIT ?3", kind = callee_target_kind("s_parent"), pred = pending_predicate, pending_language = pending_language),
             )?;
 
-            let rows =
-                ext_stmt.query_map(params![symbol_name, symbol_id, remaining as i64], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?.replace('\\', "/"),
-                        row.get::<_, Option<i64>>(2)?.unwrap_or(1) as usize,
-                    ))
-                })?;
+            let map_ext = |row: &rusqlite::Row<'_>| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?.replace('\\', "/"),
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(1) as usize,
+                ))
+            };
+            let rows = match &owners {
+                Some(owners) => ext_stmt.query_map(
+                    params![symbol_name, symbol_id, remaining as i64, owners],
+                    map_ext,
+                )?,
+                None => ext_stmt
+                    .query_map(params![symbol_name, symbol_id, remaining as i64], map_ext)?,
+            };
             rows.flatten().collect()
         } else {
             let mut ext_stmt = conn.prepare(&format!(
@@ -10480,39 +10514,13 @@ fn receiver_chain_owner_map(
         .query_row(params, |row| row.get(0))?)
 }
 
-/// The receiver-chain owners of the pending calls that can reach a row of `frontier`: the calls
-/// to the name of a frontier symbol, or of the class of a frontier constructor.
-fn pending_receiver_chain_owners(
+/// The receiver-chain owners of the pending calls in `ids`, as a JSON object from pending row id
+/// to owner id, streamed in bounded chunks through [`typed_receiver_chain_owner_rows_sql`].
+fn collect_receiver_chain_owner_map(
     conn: &Connection,
-    frontier: &[(String, usize, i64)],
+    ids: impl IntoIterator<Item = rusqlite::Result<i64>>,
 ) -> Result<String, QueryError> {
-    let frontier_ids: Vec<&str> = frontier
-        .iter()
-        .map(|(symbol_id, _, _)| symbol_id.as_str())
-        .collect();
-    let frontier_json = serde_json::to_string(&frontier_ids).unwrap_or_else(|_| "[]".into());
-    let sql = format!(
-        "WITH frontier_ids(symbol_id) AS (
-             SELECT value FROM json_each(?1)
-         ), target_names(name) AS (
-             SELECT s.name
-             FROM frontier_ids f JOIN symbols s ON s.symbol_id = f.symbol_id
-             UNION
-             SELECT parent.name
-             FROM frontier_ids f
-             JOIN symbols ctor ON ctor.symbol_id = f.symbol_id AND ctor.kind = 'constructor'
-             JOIN symbols parent ON parent.symbol_id = ctor.parent_symbol_id
-             WHERE parent.kind IN ('class', 'struct', 'record')
-         )
-         SELECT p.rowid FROM pending_relationships p
-         JOIN target_names target ON target.name = p.target_terminal_name
-         WHERE json_array_length({PENDING_RECEIVER_CHAIN_JSON}) > 1
-           AND p.target_receiver IS NOT NULL AND p.target_receiver != ''"
-    );
-    let mut pending = conn.prepare_cached(&sql)?;
-    let mut ids = pending
-        .query_map([frontier_json], |row| row.get::<_, i64>(0))?
-        .peekable();
+    let mut ids = ids.into_iter().peekable();
     if ids.peek().is_none() {
         return Ok("{}".into());
     }
@@ -10550,6 +10558,60 @@ fn pending_receiver_chain_owners(
     }
     map.push('}');
     Ok(map)
+}
+
+/// The receiver-chain owners of the pending calls to `target_name`, or `None` when no such call
+/// has a receiver chain.
+fn receiver_chain_owners_for_target_name(
+    conn: &Connection,
+    target_name: &str,
+) -> Result<Option<String>, QueryError> {
+    if !pending_receiver_chain_requires_full_for_target_name(conn, target_name) {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT p.rowid FROM pending_relationships p
+         WHERE p.target_terminal_name = ?1
+           AND json_array_length({PENDING_RECEIVER_CHAIN_JSON}) > 1
+           AND p.target_receiver IS NOT NULL AND p.target_receiver != ''"
+    );
+    let mut pending = conn.prepare_cached(&sql)?;
+    let ids = pending.query_map([target_name], |row| row.get::<_, i64>(0))?;
+    collect_receiver_chain_owner_map(conn, ids).map(Some)
+}
+
+/// The receiver-chain owners of the pending calls that can reach a row of `frontier`: the calls
+/// to the name of a frontier symbol, or of the class of a frontier constructor.
+fn pending_receiver_chain_owners(
+    conn: &Connection,
+    frontier: &[(String, usize, i64)],
+) -> Result<String, QueryError> {
+    let frontier_ids: Vec<&str> = frontier
+        .iter()
+        .map(|(symbol_id, _, _)| symbol_id.as_str())
+        .collect();
+    let frontier_json = serde_json::to_string(&frontier_ids).unwrap_or_else(|_| "[]".into());
+    let sql = format!(
+        "WITH frontier_ids(symbol_id) AS (
+             SELECT value FROM json_each(?1)
+         ), target_names(name) AS (
+             SELECT s.name
+             FROM frontier_ids f JOIN symbols s ON s.symbol_id = f.symbol_id
+             UNION
+             SELECT parent.name
+             FROM frontier_ids f
+             JOIN symbols ctor ON ctor.symbol_id = f.symbol_id AND ctor.kind = 'constructor'
+             JOIN symbols parent ON parent.symbol_id = ctor.parent_symbol_id
+             WHERE parent.kind IN ('class', 'struct', 'record')
+         )
+         SELECT p.rowid FROM pending_relationships p
+         JOIN target_names target ON target.name = p.target_terminal_name
+         WHERE json_array_length({PENDING_RECEIVER_CHAIN_JSON}) > 1
+           AND p.target_receiver IS NOT NULL AND p.target_receiver != ''"
+    );
+    let mut pending = conn.prepare_cached(&sql)?;
+    let ids = pending.query_map([frontier_json], |row| row.get::<_, i64>(0))?;
+    collect_receiver_chain_owner_map(conn, ids)
 }
 
 fn collect_walk(
@@ -11700,7 +11762,7 @@ mod tests {
         )
         .unwrap();
 
-        let (cte, _) = callee_page_cte(&conn, CalleeRows::All, None);
+        let cte = callee_page_cte(&conn, CalleeRows::All, None);
         let mut stmt = conn
             .prepare(&format!(
                 "EXPLAIN QUERY PLAN {cte}
@@ -11979,13 +12041,17 @@ mod tests {
         let owner = pending_receiver_chain_owner_sql();
         let inline = pending_target_predicate(&conn, "s_target", "s_parent");
         let bound = bound_receiver_chain_owner_sql("?3");
-        let walk = pending_target_predicate_with_receiver_chain_owner(
-            &conn, "s_target", "s_parent", &bound, None,
-        );
+        let predicate = |owners| {
+            pending_target_predicate_for_owners(&conn, "s_target", "s_parent", Some(owners), "?3")
+        };
+        let walk = predicate("{\"1\":\"send\"}");
+        let without_owners = predicate("{}");
 
         assert!(inline.contains(&owner));
         assert!(!walk.contains(&owner));
         assert!(walk.contains(&bound));
+        assert!(!without_owners.contains(&owner));
+        assert!(!without_owners.contains(&bound));
         let authorizations = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&authorizations);
         conn.authorizer(Some(move |_: AuthContext<'_>| {

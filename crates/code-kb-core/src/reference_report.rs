@@ -1921,6 +1921,9 @@ impl TextOutcome {
 /// A definition that an import reaches: its symbol id, path, and language.
 type ImportMatch = (String, String, String);
 
+/// The caller id, the receiver name, and the path of a call.
+type ReceiverPlace = (String, String, String);
+
 struct Accounting<'a> {
     conn: &'a Connection,
     root: &'a Path,
@@ -1953,7 +1956,7 @@ struct Accounting<'a> {
     csharp_namespaces: RefCell<HashMap<String, String>>,
     typed_receiver_chain_supported: bool,
     type_head_kinds: RefCell<HashMap<String, Rc<Vec<String>>>>,
-    receiver_type_rows: RefCell<HashMap<(String, String, String), Rc<Vec<String>>>>,
+    receiver_type_rows: RefCell<HashMap<ReceiverPlace, Rc<Vec<String>>>>,
     /// Definitions an import reaches, by caller file, receiver, and name.
     import_matches: HashMap<(String, String, String), Vec<ImportMatch>>,
     js: js_modules::JsCaches,
