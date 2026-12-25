@@ -711,16 +711,14 @@ const RECEIVER_TYPE_SQL: &str = "WITH RECURSIVE chain(symbol_id, depth) AS (
          SELECT s.parent_symbol_id, chain.depth + 1
          FROM symbols s JOIN chain ON s.symbol_id = chain.symbol_id
          WHERE s.parent_symbol_id IS NOT NULL AND chain.depth < 32
-     ), typed(depth, resolved_type) AS (
-         SELECT chain.depth, tf.resolved_type
-         FROM chain
-         JOIN symbols r ON r.parent_symbol_id = chain.symbol_id
-         JOIN type_facts tf ON tf.symbol_id = r.symbol_id
-         WHERE r.name = ?2 AND r.path = ?3
-           AND r.kind IN ('variable', 'parameter', 'field', 'property')
      )
-     SELECT DISTINCT resolved_type FROM typed
-     WHERE depth = (SELECT MIN(depth) FROM typed)";
+     SELECT chain.depth, tf.resolved_type
+     FROM chain
+     CROSS JOIN symbols r ON r.parent_symbol_id = chain.symbol_id
+     JOIN type_facts tf ON tf.symbol_id = r.symbol_id
+     WHERE +r.name = ?2 AND r.path = ?3
+       AND +r.kind IN ('variable', 'parameter', 'field', 'property')
+     ORDER BY chain.depth";
 
 const ANCESTORS_BY_RELATIONSHIP_SQL: &str = "SELECT DISTINCT base.name
      FROM symbols child
@@ -751,12 +749,12 @@ const RECEIVER_DECLARATIONS_SQL: &str = "WITH RECURSIVE chain(symbol_id, depth) 
          WHERE s.parent_symbol_id IS NOT NULL AND chain.depth < 32
      )
      SELECT chain.depth, r.kind, r.start_line FROM chain
-     JOIN symbols r ON r.parent_symbol_id = chain.symbol_id
-     WHERE r.name = ?2 AND r.path = ?3 AND r.kind IN ('variable', 'constant', 'parameter')
+     CROSS JOIN symbols r ON r.parent_symbol_id = chain.symbol_id
+     WHERE +r.name = ?2 AND r.path = ?3 AND +r.kind IN ('variable', 'constant', 'parameter')
      UNION ALL
      SELECT 99, r.kind, r.start_line FROM symbols r
-     WHERE r.parent_symbol_id IS NULL AND r.name = ?2 AND r.path = ?3
-       AND r.kind IN ('variable', 'constant')
+     WHERE r.path = ?3 AND r.parent_symbol_id IS NULL AND +r.name = ?2
+       AND +r.kind IN ('variable', 'constant')
      ORDER BY 1, 3 DESC";
 
 const JS_IMPORTER_PATHS_SQL: &str = concat!(
@@ -1953,6 +1951,9 @@ struct Accounting<'a> {
     csharp_global_usings: std::cell::OnceCell<Rc<Vec<String>>>,
     csharp_file_usings: RefCell<HashMap<String, Rc<Vec<String>>>>,
     csharp_namespaces: RefCell<HashMap<String, String>>,
+    typed_receiver_chain_supported: bool,
+    type_head_kinds: RefCell<HashMap<String, Rc<Vec<String>>>>,
+    receiver_type_rows: RefCell<HashMap<(String, String, String), Rc<Vec<String>>>>,
     /// Definitions an import reaches, by caller file, receiver, and name.
     import_matches: HashMap<(String, String, String), Vec<ImportMatch>>,
     js: js_modules::JsCaches,
@@ -1988,6 +1989,9 @@ impl<'a> Accounting<'a> {
             csharp_global_usings: std::cell::OnceCell::new(),
             csharp_file_usings: RefCell::new(HashMap::new()),
             csharp_namespaces: RefCell::new(HashMap::new()),
+            typed_receiver_chain_supported: crate::queries::has_typed_receiver_chain_support(conn),
+            type_head_kinds: RefCell::new(HashMap::new()),
+            receiver_type_rows: RefCell::new(HashMap::new()),
             import_matches: HashMap::new(),
             js: js_modules::JsCaches::default(),
             receivers: receiver_types::ReceiverCaches::default(),
@@ -2046,7 +2050,7 @@ impl<'a> Accounting<'a> {
             incomplete: None,
             edge_rows_examined: 0,
         };
-        if pending_ids.is_empty() || !crate::queries::has_typed_receiver_chain_support(self.conn) {
+        if pending_ids.is_empty() || !self.typed_receiver_chain_supported {
             return Ok(Rc::new(evidence));
         }
         let pending_json = serde_json::to_string(pending_ids).unwrap_or_else(|_| "[]".to_string());
@@ -2684,6 +2688,8 @@ impl<'a> Accounting<'a> {
             )
         });
         let mut checked = 0;
+        let mut other_chunk_evidence: HashMap<Vec<String>, Rc<ReceiverChainOwnerEvidence>> =
+            HashMap::new();
         for other in &others {
             if undecided.is_empty() || checked >= OTHER_DEFINITION_CAP || self.out_of_time() {
                 break;
@@ -2702,7 +2708,16 @@ impl<'a> Accounting<'a> {
                     .filter(|row| row.typed_receiver_chain.is_some())
                     .filter_map(|row| row.key.strip_prefix("P:").map(str::to_string))
                     .collect();
-                let receiver_chain_evidence = self.receiver_chain_owner_evidence(&pending_ids)?;
+                let receiver_chain_evidence =
+                    if let Some(cached) = other_chunk_evidence.get(&pending_ids) {
+                        Rc::clone(cached)
+                    } else {
+                        let loaded = self.receiver_chain_owner_evidence(&pending_ids)?;
+                        if !pending_ids.is_empty() && other_chunk_evidence.len() < 64 {
+                            other_chunk_evidence.insert(pending_ids, Rc::clone(&loaded));
+                        }
+                        loaded
+                    };
                 record_receiver_chain_limit_note(cannot_see, receiver_chain_evidence.incomplete);
                 let receiver_chain_statuses = self
                     .receiver_chain_target_statuses(&other.symbol_id, &receiver_chain_evidence)?;
@@ -3301,8 +3316,7 @@ impl<'a> Accounting<'a> {
             .as_ref()
             .filter(|symbol| symbol.symbol_id == target_id);
         let receiver_chain = rows.iter().any(|row| row.typed_receiver_chain.is_some());
-        let typed_receiver_chain =
-            receiver_chain && crate::queries::has_typed_receiver_chain_support(self.conn);
+        let typed_receiver_chain = receiver_chain && self.typed_receiver_chain_supported;
         let chain_status_json =
             serde_json::to_string(receiver_chain_statuses).unwrap_or_else(|_| "{}".to_string());
         let mut slot = if absent.is_some() {
@@ -3415,8 +3429,7 @@ impl<'a> Accounting<'a> {
             resolvers.push(resolver_ids);
         }
         let mut judged_rows = 0;
-        let typed_receiver_chain_supported =
-            crate::queries::has_typed_receiver_chain_support(self.conn);
+        let typed_receiver_chain_supported = self.typed_receiver_chain_supported;
         for chunk in order.chunks(JUDGE_CHUNK) {
             if Instant::now() >= self.judge_deadline {
                 break;
@@ -5453,10 +5466,7 @@ impl<'a> Accounting<'a> {
         else {
             return Ok(None);
         };
-        let kinds = self.with_statement(TYPE_HEAD_KINDS_SQL, |stmt| {
-            stmt.query_map(params![head], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let kinds = self.type_head_kinds(head)?;
         if kinds.is_empty() && self.source_is_external(&row.language, head)? {
             return Ok(Some((head.clone(), head.clone())));
         }
@@ -5501,6 +5511,21 @@ impl<'a> Accounting<'a> {
         Ok(external)
     }
 
+    fn type_head_kinds(&self, head: &str) -> Result<Rc<Vec<String>>, QueryError> {
+        if let Some(cached) = self.type_head_kinds.borrow().get(head) {
+            return Ok(Rc::clone(cached));
+        }
+        let kinds = self.with_statement(TYPE_HEAD_KINDS_SQL, |stmt| {
+            stmt.query_map(params![head], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        let rc = Rc::new(kinds);
+        self.type_head_kinds
+            .borrow_mut()
+            .insert(head.to_string(), Rc::clone(&rc));
+        Ok(rc)
+    }
+
     /// The type of the receiver variable nearest to the caller, when its type facts agree.
     fn receiver_type(&self, row: &NameRow, receiver: &str) -> Result<Option<String>, QueryError> {
         let Some(caller) = row.caller_id.as_deref() else {
@@ -5509,12 +5534,38 @@ impl<'a> Accounting<'a> {
         if SELF_RECEIVERS.contains(&receiver) {
             return Ok(None);
         }
-        let types = self.with_statement(RECEIVER_TYPE_SQL, |stmt| {
-            stmt.query_map(params![caller, receiver, row.path], |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()
-        })?;
+        let key = (caller.to_string(), receiver.to_string(), row.path.clone());
+        let types = if let Some(cached) = self.receiver_type_rows.borrow().get(&key) {
+            Rc::clone(cached)
+        } else {
+            let rows = self.with_statement(RECEIVER_TYPE_SQL, |stmt| {
+                stmt.query_map(params![caller, receiver, row.path], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            })?;
+            let mut nearest: Vec<String> = Vec::new();
+            let mut min_depth: Option<i64> = None;
+            for (depth, resolved) in rows {
+                match min_depth {
+                    None => {
+                        min_depth = Some(depth);
+                        nearest.push(resolved);
+                    }
+                    Some(d) if d == depth => {
+                        if !nearest.contains(&resolved) {
+                            nearest.push(resolved);
+                        }
+                    }
+                    Some(_) => break,
+                }
+            }
+            let rc = Rc::new(nearest);
+            self.receiver_type_rows
+                .borrow_mut()
+                .insert(key, Rc::clone(&rc));
+            rc
+        };
         let [only] = types.as_slice() else {
             return Ok(None);
         };
@@ -5694,10 +5745,7 @@ impl<'a> Accounting<'a> {
         if !head.chars().next().is_some_and(char::is_uppercase) {
             return Ok(None);
         }
-        let kinds = self.with_statement(TYPE_HEAD_KINDS_SQL, |stmt| {
-            stmt.query_map(params![head], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let kinds = self.type_head_kinds(head)?;
         let foreign = if kinds.is_empty() {
             true
         } else {
@@ -6340,7 +6388,7 @@ fn judge_sql(conn: &Connection, absent_target: bool, include_receiver_chain: boo
                     NULL AS receiver_qualifier
              FROM pending_relationships pr
              WHERE pr.target_terminal_name = ?1 AND pr.kind != 'imports'
-               AND CAST(pr.rowid AS TEXT) IN (SELECT value FROM json_each(?3))
+               AND pr.rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?3))
              UNION ALL
              SELECT 'I', i.identifier_id, i.containing_symbol_id, i.kind, i.path, i.start_line,
                     i.start_column,
