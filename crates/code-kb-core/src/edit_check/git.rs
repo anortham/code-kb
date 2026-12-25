@@ -719,9 +719,12 @@ impl Git {
         if unique.is_empty() {
             return blobs;
         }
-        if unique.len() == 1 {
-            if let Some(content) = self.base_blob(base, unique[0]) {
-                blobs.insert(unique[0].to_string(), content);
+        // The batch protocol ends a request at a line break, so such a path needs its own process.
+        if unique.len() == 1 || unique.iter().any(|path| path.contains('\n')) {
+            for path in unique {
+                if let Some(content) = self.base_blob(base, path) {
+                    blobs.insert(path.to_string(), content);
+                }
             }
             return blobs;
         }

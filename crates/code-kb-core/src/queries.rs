@@ -5068,7 +5068,7 @@ pub(crate) fn built_receiver_sql(conn: &Connection, target: &str, parent: &str) 
                           AND taken.name = p.target_receiver
                           AND taken.kind IN ('parameter', 'variable')
                     ) THEN EXISTS (
-                        WITH RECURSIVE builder_call(name, path, resolved_symbol_id) AS ({builder_calls}),
+                        WITH RECURSIVE builder_call(name, path, resolved_symbol_id) AS MATERIALIZED ({builder_calls}),
                         built_name(name, path, resolved_symbol_id) AS (
                             SELECT name, path, resolved_symbol_id FROM builder_call
                             UNION
@@ -5416,6 +5416,7 @@ fn pending_target_predicate_builder(
     typed_receivers_cte: Option<&str>,
 ) -> String {
     let ns = "json_each(CASE WHEN json_valid(p.target_namespace_json) THEN p.target_namespace_json ELSE '[]' END)";
+    let has_ns = "p.target_namespace_json IS NOT NULL AND p.target_namespace_json != '[]'";
     let target_path = format!("('/' || replace({target}.path, '\\', '/'))");
     let like_value = "replace(replace(replace(value, '\\', '\\\\'), '%', '\\%'), '_', '\\_')";
     let target_rank = call_site_proximity(&format!("{target}.path"));
@@ -5531,19 +5532,20 @@ fn pending_target_predicate_builder(
                 AND (
                     (
                         (
-                            EXISTS (SELECT 1 FROM {ns} WHERE value = {parent}.name) AND {owner_in_scope}
-                            OR (EXISTS (SELECT 1 FROM {ns} WHERE value = 'Self')
-                                AND s_from.parent_symbol_id = {target}.parent_symbol_id)
+                            {has_ns} AND EXISTS (SELECT 1 FROM {ns} WHERE value = {parent}.name)
+                                AND {owner_in_scope}
+                            OR ({has_ns} AND s_from.parent_symbol_id = {target}.parent_symbol_id
+                                AND EXISTS (SELECT 1 FROM {ns} WHERE value = 'Self'))
                             OR (p.target_receiver IS NOT NULL AND p.target_receiver != '' AND {parent}.name = p.target_receiver
                                 AND {owner_in_scope}
                                 {receiver_import_elsewhere})
                             OR ((p.target_receiver IN ('self', 'this', 'cls', 'Self', 'super')
-                                 OR EXISTS (SELECT 1 FROM {ns} WHERE value = 'Self'))
+                                 OR ({has_ns} AND EXISTS (SELECT 1 FROM {ns} WHERE value = 'Self')))
                                 AND {receiver_chain})
                             OR {receiver_type}
                             {fixture_receiver}
                         )
-                        AND NOT EXISTS (
+                        AND NOT ({has_ns} AND EXISTS (
                             SELECT 1 FROM {ns}
                             WHERE value NOT IN ('std', 'core', 'alloc', 'crate', 'super', 'self', 'Self', {parent}.name)
                               AND NOT EXISTS (
@@ -5559,18 +5561,13 @@ fn pending_target_predicate_builder(
                               )
                               AND {target_path} NOT LIKE '%/' || {like_value} || '.%' ESCAPE '\\'
                               AND {target_path} NOT LIKE '%/' || {like_value} || '/%' ESCAPE '\\'
-                        )
+                        ))
                     )
                     OR {typed_receiver_chain}
                 )
             )
             OR (
                 (p.target_namespace_json IS NULL OR p.target_namespace_json = '[]')
-                AND (
-                    p.target_receiver IS NULL
-                    OR p.target_receiver = ''
-                    {import_alias_receiver}
-                )
                 AND ({target}.parent_symbol_id IS NULL
                      OR s_from.parent_symbol_id = {target}.parent_symbol_id
                      OR {target}.parent_symbol_id = p.from_symbol_id
@@ -5588,6 +5585,11 @@ fn pending_target_predicate_builder(
                              )
                              OR {inherited}
                         ELSE 0 END)
+                AND (
+                    p.target_receiver IS NULL
+                    OR p.target_receiver = ''
+                    {import_alias_receiver}
+                )
                 AND (p.target_receiver IS NOT NULL AND p.target_receiver != '' OR {target}.path = p.path OR NOT EXISTS (
                     SELECT 1 FROM symbols shadow
                     WHERE shadow.name = {target}.name
@@ -5992,7 +5994,6 @@ pub(crate) fn direct_identifier_rows(
     symbol_id: Option<&str>,
     remaining: usize,
 ) -> Result<Vec<DirectIdentifier>, QueryError> {
-    let receiver_match = member_receiver_match(conn);
     // A name-only type usage reaches only the closest same-named type visible from
     // the caller's lexical scopes, then the file's top-level types.
     let type_usage_shadow = format!(
@@ -6027,9 +6028,10 @@ pub(crate) fn direct_identifier_rows(
                        AND nearest.depth = (SELECT MIN(depth) FROM visible_types)
                  )"
     );
-    let receiver_match = receiver_match.replace("?3", "?1");
     let language_match = identifier_language_matches("i", "selected_target");
-    let receiver_sql = format!(
+    let receiver_sql = || {
+        let receiver_match = member_receiver_match(conn).replace("?3", "?1");
+        format!(
                 "SELECT {receiver_match}
                  FROM (SELECT name, kind, path, start_line, start_column,
                               containing_symbol_id AS from_symbol_id,
@@ -6040,8 +6042,9 @@ pub(crate) fn direct_identifier_rows(
                               '[]' AS target_namespace_json
                        FROM identifiers WHERE identifier_id = ?2) p
                  LEFT JOIN symbols s_from ON p.from_symbol_id = s_from.symbol_id"
-            );
-    let mut receiver_stmt: Option<rusqlite::Statement<'_>> = None;
+            )
+    };
+    let mut receiver_stmt: Option<rusqlite::CachedStatement<'_>> = None;
     let has_symbol_id = symbol_id.is_some();
     let language_clause = if has_symbol_id {
         format!("AND {language_match}")
@@ -6141,7 +6144,7 @@ pub(crate) fn direct_identifier_rows(
                                           AND known.kind NOT IN ('variable', 'parameter', 'method'))), 0)
                  ORDER BY i.path, i.start_line, i.start_column, i.identifier_id"
             );
-    let mut ident_stmt = conn.prepare(&ident_sql)?;
+    let mut ident_stmt = conn.prepare_cached(&ident_sql)?;
     let mut supported = Vec::new();
     let mut candidates = Vec::new();
     let mut supported_keys = HashSet::new();
@@ -6174,7 +6177,7 @@ pub(crate) fn direct_identifier_rows(
         let receiver_match: i64 = if raw_kind == "member_access" {
             let stmt = match receiver_stmt.as_mut() {
                 Some(stmt) => stmt,
-                None => receiver_stmt.insert(conn.prepare(&receiver_sql)?),
+                None => receiver_stmt.insert(conn.prepare_cached(&receiver_sql())?),
             };
             stmt.query_row(params![symbol_id, identifier_id], |row| row.get(0))?
         } else {
