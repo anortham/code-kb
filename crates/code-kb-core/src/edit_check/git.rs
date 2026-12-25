@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use super::EditCheckError;
+use super::{Base, BaseSource, EditCheckError, short};
 
 /// New-side line ranges of each changed file, as inclusive `(first, last)` pairs.
 pub(super) type Hunks = HashMap<String, Vec<(usize, usize)>>;
@@ -51,6 +51,13 @@ pub(super) struct SelectionInputs {
     pub base: String,
     pub files: Vec<ChangedFile>,
     pub spans: Option<SelectionHunks>,
+}
+
+pub(super) struct CheckInputs {
+    pub git: Git,
+    pub base: Base,
+    pub files: Vec<ChangedFile>,
+    pub hunks: Option<Hunks>,
 }
 
 // A loose ref is only a hint. Git must confirm the exact revision before we use its patch.
@@ -285,6 +292,145 @@ impl Git {
                 spans,
             })
         })
+    }
+
+    pub(super) fn check_inputs_for_head(root: &Path) -> Result<CheckInputs, EditCheckError> {
+        let hint = loose_head_hint(root);
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| Self { root: root.into() }.untracked());
+            let revision = scope.spawn(|| -> Result<(Self, Base), EditCheckError> {
+                let git = Self { root: root.into() };
+                let out = git.output(&[
+                    "rev-parse",
+                    "--is-inside-work-tree",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    "HEAD^{commit}",
+                ])?;
+                let answer = String::from_utf8_lossy(&out.stdout);
+                let mut lines = answer.lines();
+                if lines.next() != Some("true") {
+                    return Err(EditCheckError::NotARepository(root.display().to_string()));
+                }
+                let base = match lines.next() {
+                    Some(sha) if out.status.success() && !sha.is_empty() => Base {
+                        rev: short(sha),
+                        diff_base: sha.to_owned(),
+                        commit: Some(sha.to_owned()),
+                        source: BaseSource::Head,
+                    },
+                    _ => Base {
+                        diff_base: git.empty_tree()?,
+                        commit: None,
+                        rev: "no commits".to_string(),
+                        source: BaseSource::Head,
+                    },
+                };
+                Ok((git, base))
+            });
+            let early = hint
+                .as_deref()
+                .map(|sha| Self { root: root.into() }.selection_patch(sha));
+            let (git, base) = revision
+                .join()
+                .map_err(|_| EditCheckError::Git("could not resolve HEAD".into()))??;
+            let combined = early
+                .filter(|_| hint.as_deref().is_some() && hint.as_deref() == base.commit.as_deref())
+                .unwrap_or_else(|| git.selection_patch(&base.diff_base));
+            let untracked = others
+                .join()
+                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
+            let (mut files, hunks) = match &combined {
+                Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
+                Ok((bytes, false))
+                    if let Some((raw, patch)) =
+                        String::from_utf8_lossy(bytes).split_once("\0\0") =>
+                {
+                    (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
+                }
+                _ => (git.tracked(&base.diff_base)?, None),
+            };
+            merge_untracked(&mut files, &untracked);
+            Ok(CheckInputs {
+                git,
+                base,
+                files,
+                hunks,
+            })
+        })
+    }
+
+    pub(super) fn check_inputs_for_rev(
+        root: &Path,
+        rev: &str,
+        source: BaseSource,
+        shown: String,
+    ) -> Result<CheckInputs, EditCheckError> {
+        if rev.is_empty() || rev.starts_with('-') {
+            let _git = Self::open(root)?;
+            return Err(EditCheckError::UnknownRevision(rev.to_string()));
+        }
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| Self { root: root.into() }.untracked());
+            let git = Self { root: root.into() };
+            let spec = format!("{rev}^{{commit}}");
+            let out = git.output(&[
+                "rev-parse",
+                "--is-inside-work-tree",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &spec,
+            ])?;
+            let answer = String::from_utf8_lossy(&out.stdout);
+            let mut lines = answer.lines();
+            if lines.next() != Some("true") {
+                return Err(EditCheckError::NotARepository(root.display().to_string()));
+            }
+            let sha = lines
+                .next()
+                .filter(|s| out.status.success() && !s.is_empty())
+                .ok_or_else(|| EditCheckError::UnknownRevision(rev.to_string()))?
+                .to_owned();
+            let base = Base {
+                diff_base: sha.clone(),
+                commit: Some(sha),
+                rev: shown,
+                source,
+            };
+            let combined = git.selection_patch(&base.diff_base);
+            let untracked = others
+                .join()
+                .map_err(|_| EditCheckError::Git("could not list untracked files".into()))??;
+            let (mut files, hunks) = match &combined {
+                Ok((bytes, false)) if bytes.is_empty() => (Vec::new(), Some(Hunks::new())),
+                Ok((bytes, false))
+                    if let Some((raw, patch)) =
+                        String::from_utf8_lossy(bytes).split_once("\0\0") =>
+                {
+                    (parse_name_status(raw), Some(parse_hunks(patch, new_range)))
+                }
+                _ => (git.tracked(&base.diff_base)?, None),
+            };
+            merge_untracked(&mut files, &untracked);
+            Ok(CheckInputs {
+                git,
+                base,
+                files,
+                hunks,
+            })
+        })
+    }
+
+    pub(super) fn fill_untracked_hunks(&self, files: &[ChangedFile], hunks: &mut Hunks) {
+        for file in files.iter().filter(|file| file.untracked) {
+            if let Ok(text) = std::fs::read(self.root.join(&file.path)) {
+                let lines = text.iter().filter(|&&byte| byte == b'\n').count()
+                    + usize::from(text.last().is_some_and(|&byte| byte != b'\n'));
+                hunks.insert(file.path.clone(), vec![(1, lines.max(1))]);
+            }
+        }
     }
 
     fn untracked(&self) -> Result<Vec<u8>, EditCheckError> {
@@ -557,6 +703,112 @@ impl Git {
     pub(super) fn base_blob(&self, base: &str, path: &str) -> Option<Vec<u8>> {
         let object = format!("{base}:./{path}");
         self.stdout(&["cat-file", "blob", &object]).ok()
+    }
+
+    /// Reads the base blobs of `paths` at `base`, using a single `git cat-file --batch` process
+    /// when more than one path is requested.
+    pub(super) fn base_blobs(&self, base: &str, paths: &[&str]) -> HashMap<String, Vec<u8>> {
+        let mut unique: Vec<&str> = Vec::with_capacity(paths.len());
+        let mut seen = HashSet::with_capacity(paths.len());
+        for &path in paths {
+            if seen.insert(path) {
+                unique.push(path);
+            }
+        }
+        let mut blobs = HashMap::with_capacity(unique.len());
+        if unique.is_empty() {
+            return blobs;
+        }
+        if unique.len() == 1 {
+            if let Some(content) = self.base_blob(base, unique[0]) {
+                blobs.insert(unique[0].to_string(), content);
+            }
+            return blobs;
+        }
+        let Ok(mut child) = self
+            .command()
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            for path in unique {
+                if let Some(content) = self.base_blob(base, path) {
+                    blobs.insert(path.to_string(), content);
+                }
+            }
+            return blobs;
+        };
+        let Some(mut stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return blobs;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return blobs;
+        };
+        let unique_ref = &unique;
+        let parsed = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                for path in unique_ref {
+                    if writeln!(stdin, "{base}:./{path}").is_err() {
+                        break;
+                    }
+                }
+                drop(stdin);
+            });
+            let mut reader = BufReader::new(stdout);
+            let mut header = String::new();
+            let mut ok = true;
+            for path in &unique {
+                header.clear();
+                match reader.read_line(&mut header) {
+                    Ok(0) | Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+                let line = header.trim_end_matches(['\r', '\n']);
+                if line.ends_with(" missing") {
+                    continue;
+                }
+                let mut parts = line.split_ascii_whitespace();
+                let (_oid, kind, size) = (parts.next(), parts.next(), parts.next());
+                let Some(size) = size.and_then(|s| s.parse::<usize>().ok()) else {
+                    ok = false;
+                    break;
+                };
+                let mut buf = vec![0u8; size];
+                if reader.read_exact(&mut buf).is_err() {
+                    ok = false;
+                    break;
+                }
+                let mut trailing = [0u8; 1];
+                if reader.read_exact(&mut trailing).is_err() {
+                    ok = false;
+                    break;
+                }
+                if kind == Some("blob") {
+                    blobs.insert((*path).to_string(), buf);
+                }
+            }
+            let _ = writer.join();
+            ok
+        });
+        let status = child.wait();
+        if !parsed || !status.is_ok_and(|s| s.success()) {
+            blobs.clear();
+            for path in unique {
+                if let Some(content) = self.base_blob(base, path) {
+                    blobs.insert(path.to_string(), content);
+                }
+            }
+        }
+        blobs
     }
 
     pub(super) fn regular_base_blob(
