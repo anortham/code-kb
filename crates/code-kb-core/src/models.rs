@@ -515,7 +515,7 @@ pub struct ContextSlice {
     /// The impact walk stopped at the 200-row ceiling, so `tests_left_out` is a lower bound.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tests_left_out_cut: bool,
-    /// More tests use the target or hold its name than `tests` has places for.
+    /// More tests use the name of the target than `tests` has places for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more_related_tests: bool,
     #[serde(default)]

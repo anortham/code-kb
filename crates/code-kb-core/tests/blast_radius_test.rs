@@ -2521,8 +2521,7 @@ fn a_test_that_only_extends_the_target_joins_a_walk_with_a_caller_and_a_test() {
     );
 }
 
-#[test]
-fn a_test_that_only_the_report_ties_leads_a_walk_that_stops_at_the_ceiling() {
+fn impact_of_a_method_that_many_tests_reach(last_test: &str) -> code_kb_core::BlastRadiusResult {
     let indirect: String = (0..230)
         .map(|index| format!("def test_case_{index}():\n    assert outer() is None\n\n\n"))
         .collect();
@@ -2535,16 +2534,35 @@ fn a_test_that_only_the_report_ties_leads_a_walk_that_stops_at_the_ceiling() {
             "tests/test_a.py",
             &format!("from app.core import outer\n\n\n{indirect}"),
         ),
-        (
-            "tests/test_z.py",
-            "def test_passed(thing):\n    assert thing.inner() is None\n",
-        ),
+        ("tests/test_z.py", last_test),
     ]);
+    blast_radius_op(&workspace, &conn, Some("inner"), None, 2, 20).unwrap()
+}
 
-    let result = blast_radius_op(&workspace, &conn, Some("inner"), None, 2, 20).unwrap();
+#[test]
+fn a_test_that_only_the_report_ties_leads_a_walk_that_stops_at_the_ceiling() {
+    let result = impact_of_a_method_that_many_tests_reach(
+        "from app.core import Core\n\n\ndef test_read():\n    assert Core.inner\n",
+    );
 
-    assert_eq!(result.likely_tests[0].name, "test_passed");
-    assert_eq!(result.likely_tests.len(), 20);
     assert!(result.traversal_ceiling_reached);
     assert!(result.likely_tests_truncated);
+    assert_eq!(result.likely_tests[0].name, "test_read");
+    assert_eq!(result.likely_tests.len(), 20);
+}
+
+#[test]
+fn a_test_that_only_shares_the_name_never_leads_the_tests_of_the_walk() {
+    let result = impact_of_a_method_that_many_tests_reach(
+        "def test_passed(thing):\n    assert thing.inner() is None\n",
+    );
+
+    assert!(
+        result
+            .likely_tests
+            .iter()
+            .all(|test| test.reason == "indirect caller [depth 2]"),
+        "{}",
+        format_blast_radius(&result)
+    );
 }

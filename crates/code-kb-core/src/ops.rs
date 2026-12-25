@@ -906,20 +906,33 @@ fn context_slice_within(
     let (first_used, more_used) = related
         .used
         .split_at(RELATED_TESTS_FIRST.min(related.used.len()));
+    let (first_reads, more_reads) = related
+        .untied
+        .split_at((RELATED_TESTS_FIRST - first_used.len()).min(related.untied.len()));
     append_related_tests(conn, &workspace.root, &mut tests, first_used, None)?;
+    append_related_tests(
+        conn,
+        &workspace.root,
+        &mut tests,
+        first_reads,
+        Some(UNTIED_USE_REASON),
+    )?;
     let impact = context_impact(workspace, conn, &target_symbol, report)?;
     let tests_left_out =
         append_impact_tests(conn, &workspace.root, &mut tests, &impact.likely_tests)?;
     for (more, reason) in [
         (more_used, None),
+        (more_reads, Some(UNTIED_USE_REASON)),
         (related.matched.as_slice(), Some(NAME_MATCH_REASON)),
     ] {
         let more = unlisted_tests(&tests, more, shown.saturating_sub(tests.len()));
         append_related_tests(conn, &workspace.root, &mut tests, &more, reason)?;
     }
-    let more_related_tests = !unlisted_tests(&tests, more_used, 1).is_empty()
-        || (tests_left_out == 0 && !unlisted_tests(&tests, &related.matched, 1).is_empty());
+    let more_related_tests = [more_used, more_reads]
+        .iter()
+        .any(|more| !unlisted_tests(&tests, more, 1).is_empty());
     let mut related_tests = related.used;
+    related_tests.extend(related.untied);
     related_tests.extend(related.matched);
     related_tests.truncate(RELATED_TESTS_FIRST);
     let open_ends = impact.open_ends;
@@ -941,7 +954,8 @@ fn context_slice_within(
     })
 }
 
-/// The related tests with an indexed use that a context lists before the tests of the impact walk.
+/// The related tests with a use of the name that a context lists before the tests of the impact
+/// walk.
 const RELATED_TESTS_FIRST: usize = 5;
 
 /// The first `count` of `related` that `tests` does not list.
@@ -960,6 +974,8 @@ fn unlisted_tests(tests: &[CallingTest], related: &[Symbol], count: usize) -> Ve
 }
 
 const NAME_MATCH_REASON: &str = "name or text match only";
+
+const UNTIED_USE_REASON: &str = "uses the name, not tied to the target";
 
 /// The proven and likely sites of each label that a context shows before it folds the rest.
 const CONTEXT_SITES_PER_LABEL: usize = 8;
@@ -1986,10 +2002,9 @@ fn with_report_tests(
 
 /// Fills what the walk left empty from the callers report of `target`: the callers of its proven
 /// and likely sites when the walk found no impacted symbol, and its tests, or `target` itself when
-/// it is a test. The report's tests follow the walk's direct tests and come before its indirect
-/// ones. No list is cut to a limit. The walk follows resolved and pending rows by name, and the report also proves a
-/// call through a receiver's type, so the walk goes on from the callers the report found, one
-/// level deeper.
+/// it is a test. [`join_report_tests`] gives the order of the tests. No list is cut to a limit. The
+/// walk follows resolved and pending rows by name, and the report also proves a call through a
+/// receiver's type, so the walk goes on from the callers the report found, one level deeper.
 #[allow(clippy::too_many_arguments)]
 fn with_calling_tests(
     workspace: &Workspace,
@@ -2030,10 +2045,15 @@ fn with_calling_tests(
             .retain(|end| end.path != path || end.line != target.start_line);
     }
     let overloaded = !needs_callers && overload_group(conn, &target)?.len() > 1;
-    let callers = report_callers(conn, &report, !needs_callers, overloaded)?
-        .into_iter()
-        .filter(|(id, _)| needs_callers || id.as_deref() != Some(target.symbol_id.as_str()));
-    let joined = join_report_callers(std::mem::take(&mut res.impacted_symbols), callers);
+    let mut callers = report_callers(conn, &report, !needs_callers, overloaded)?;
+    callers.retain(|(id, _)| needs_callers || id.as_deref() != Some(target.symbol_id.as_str()));
+    let name_only: HashSet<String> = callers
+        .iter()
+        .filter(|(_, row)| !needs_callers && holds_name_only(row))
+        .filter_map(|(id, _)| id.clone())
+        .collect();
+    let mut joined = join_report_callers(std::mem::take(&mut res.impacted_symbols), callers);
+    joined.added.retain(|id| !name_only.contains(id));
     res.impacted_symbols = joined.rows;
     if !ceiling_reached {
         walk_on_from_joined(
@@ -2056,7 +2076,7 @@ fn with_calling_tests(
         });
     }
     let walked = std::mem::take(&mut res.likely_tests);
-    res.likely_tests = join_report_tests(walked, report.tests, needs_tests);
+    res.likely_tests = join_report_tests(walked, report.tests);
     if res.likely_tests.is_empty() && (target.is_test || target.test_container) {
         res.likely_tests.push(TestTarget {
             name: target.name.clone(),
@@ -2080,36 +2100,25 @@ fn with_calling_tests(
 }
 
 /// Joins the report's tests to the walk's: after the walk's direct tests and before its indirect
-/// ones, or first when the walk itself found no test. A test that calls the target replaces its
-/// indirect row; a test that only holds the name does not.
-fn join_report_tests(
-    walked: Vec<TestTarget>,
-    reported: Vec<CallingTest>,
-    report_leads: bool,
-) -> Vec<TestTarget> {
+/// ones. A test that calls the target replaces its indirect row. A test that only its name ties to the target follows every test of the walk.
+fn join_report_tests(walked: Vec<TestTarget>, reported: Vec<CallingTest>) -> Vec<TestTarget> {
     let place = |test: &TestTarget| (test.path.clone(), test.line);
-    let direct = if report_leads {
-        0
-    } else {
-        walked
-            .iter()
-            .position(|test| test.reason.contains("[depth "))
-            .unwrap_or(walked.len())
-    };
+    let direct = walked
+        .iter()
+        .position(|test| test.reason.contains("[depth "))
+        .unwrap_or(walked.len());
     let mut rows = walked;
     let indirect = rows.split_off(direct);
-    let indirect_places: HashSet<(String, usize)> = indirect.iter().map(place).collect();
+    let (last, first): (Vec<_>, Vec<_>) = reported.into_iter().partition(|test| test.name_only);
     let mut seen: HashSet<(String, usize)> = rows.iter().map(place).collect();
-    for test in reported {
-        let listed_deeper = indirect_places.contains(&(test.path.clone(), test.line));
-        if test.name_only && listed_deeper && !report_leads {
-            continue;
-        }
-        if seen.insert((test.path.clone(), test.line)) {
-            rows.push(report_test(test));
-        }
-    }
-    rows.extend(indirect.into_iter().filter(|test| seen.insert(place(test))));
+    rows.extend(
+        first
+            .into_iter()
+            .map(report_test)
+            .chain(indirect)
+            .chain(last.into_iter().map(report_test))
+            .filter(|test| seen.insert(place(test))),
+    );
     rows
 }
 
@@ -2312,19 +2321,36 @@ fn one_level_deeper(reason: &str) -> String {
     reason.replacen("direct caller", "indirect caller [depth 2]", 1)
 }
 
-/// A member access of a callable target that only its name ties to the target: no receiver
-/// evidence supports it.
-fn is_candidate_member_access(target: &ReferenceTarget, labeled: &LabeledSite) -> bool {
+/// A site of a callable target that is no call and that only its name ties to the target.
+fn is_candidate_read(target: &ReferenceTarget, labeled: &LabeledSite) -> bool {
     matches!(target.kind.as_str(), "function" | "method" | "constructor")
-        && labeled.site.kind.starts_with("member_access")
         && labeled.label == SiteLabel::Likely
-        && (labeled.basis.starts_with("receiver not typed")
-            || labeled.basis.starts_with("name only"))
+        && if labeled.site.kind.starts_with("member_access") {
+            labeled.basis.starts_with("receiver not typed")
+                || labeled.basis.starts_with("name only")
+        } else {
+            !is_call_site(labeled) && labeled.basis.starts_with("name only")
+        }
+}
+
+fn is_call_site(labeled: &LabeledSite) -> bool {
+    matches!(
+        labeled.site.kind.as_str(),
+        "calls" | "call" | "instantiates"
+    )
+}
+
+const NAME_ONLY_EVIDENCE: &str = ", name only";
+
+fn holds_name_only(row: &ImpactedSymbol) -> bool {
+    row.reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains(NAME_ONLY_EVIDENCE))
 }
 
 /// The callers of the report's proven and likely sites that are not tests, as depth-1 rows in
 /// report order. A site outside any symbol is a row of its own at the site's line. When the rows
-/// join callers that the walk found, a candidate member access adds no row, and for a target with
+/// join callers that the walk found, a candidate read adds no row, and for a target with
 /// overloads a call adds no row either: the walk already kept each call for the overloads its
 /// argument facts allow, and a call the facts cannot decide stays a call of every overload.
 fn report_callers(
@@ -2342,12 +2368,8 @@ fn report_callers(
     let mut positions: HashMap<&str, usize> = HashMap::new();
     for labeled in report.sites.iter().filter(|labeled| {
         matches!(labeled.label, SiteLabel::Proven | SiteLabel::Likely)
-            && !(joins_walk && is_candidate_member_access(&report.target, labeled))
-            && !(walk_owns_calls
-                && matches!(
-                    labeled.site.kind.as_str(),
-                    "calls" | "call" | "instantiates"
-                ))
+            && !(joins_walk && is_candidate_read(&report.target, labeled))
+            && !(walk_owns_calls && is_call_site(labeled))
     }) {
         let caller = labeled.site.from_symbol_id.as_str();
         match positions.get(caller).filter(|_| !caller.is_empty()) {
@@ -2360,12 +2382,7 @@ fn report_callers(
     }
     let mut rows = Vec::new();
     for (caller, sites) in callers {
-        let has_call_site = sites.iter().any(|labeled| {
-            matches!(
-                labeled.site.kind.as_str(),
-                "calls" | "call" | "instantiates"
-            )
-        });
+        let has_call_site = sites.iter().any(|labeled| is_call_site(labeled));
         let name_only = sites.iter().all(|labeled| {
             labeled.label == SiteLabel::Likely && labeled.basis.starts_with("name only")
         });
@@ -2374,7 +2391,7 @@ fn report_callers(
         } else {
             "direct reference"
         };
-        let evidence = if name_only { ", name only" } else { "" };
+        let evidence = if name_only { NAME_ONLY_EVIDENCE } else { "" };
         let reason = Some(format!("{relation} (find_references{evidence})"));
         if caller.is_empty() {
             let site = &sites[0].site;

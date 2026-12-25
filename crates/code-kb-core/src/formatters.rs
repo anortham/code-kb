@@ -1301,19 +1301,24 @@ fn context_tests_section(slice: &ContextSlice) -> String {
     }
     if slice.tests_left_out > 0 {
         out.push_str(&format!(
-            "… {}{} more indirect {}; blast_radius lists them.\n",
+            "… {}{} more indirect {}; blast_radius lists {}.\n",
             if slice.tests_left_out_cut {
                 "at least "
             } else {
                 ""
             },
             slice.tests_left_out,
-            plural(slice.tests_left_out, "test row")
+            plural(slice.tests_left_out, "test row"),
+            if slice.tests_left_out + slice.tests.len() > crate::queries::MAX_RESULT_LIMIT {
+                "the first 200 rows"
+            } else {
+                "them"
+            }
         ));
     }
     if slice.more_related_tests {
         out.push_str(&format!(
-            "… more tests use or name `{}`; find_references lists its sites.\n",
+            "… more tests use `{}`; find_references lists its sites.\n",
             slice.target_symbol.name
         ));
     }
@@ -3636,10 +3641,17 @@ fn format_blast_radius_with_page(
         out.push('\n');
     } else if paged && result.likely_tests_found > 0 {
         out.push_str(&format!(
-            "### Likely Tests to Run (0 rows shown at offset {}; {} {} found)\nNo tests at this offset.\n\n",
+            "### Likely Tests to Run (0 rows shown at offset {}; {} {} found)\nNo tests at this offset{}.\n\n",
             offset,
             result.likely_tests_found,
-            plural(result.likely_tests_found, "row")
+            plural(result.likely_tests_found, "row"),
+            if offset >= crate::queries::MAX_RESULT_LIMIT
+                && offset < result.likely_tests_found
+            {
+                "; the pages stop at 200 rows, so narrow the target"
+            } else {
+                ""
+            }
         ));
     } else if result.likely_tests_truncated
         || result.traversal_ceiling_reached

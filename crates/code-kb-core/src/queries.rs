@@ -3059,6 +3059,7 @@ pub fn find_related_tests(
     Ok(related
         .used
         .into_iter()
+        .chain(related.untied)
         .chain(related.matched)
         .take(limit)
         .collect())
@@ -3068,8 +3069,9 @@ pub fn find_related_tests(
 pub(crate) struct RelatedTests {
     /// The tests with an indexed call of the symbol, or another use that the index ties to it.
     pub used: Vec<Symbol>,
-    /// The tests that only hold the name of the symbol: in a read that the index does not tie,
-    /// or in their name, signature, or doc comment.
+    /// The tests with a read of the name of the symbol that the index does not tie to it.
+    pub untied: Vec<Symbol>,
+    /// The tests that only hold the name in their name, signature, or doc comment.
     pub matched: Vec<Symbol>,
 }
 
@@ -3082,6 +3084,7 @@ pub(crate) fn related_tests_by_evidence(
 ) -> Result<RelatedTests, QueryError> {
     let used_only = |used| RelatedTests {
         used,
+        untied: Vec::new(),
         matched: Vec::new(),
     };
     if limit == 0 || DOCUMENTATION_LANGUAGES.contains(&target_symbol.language.as_str()) {
@@ -3218,7 +3221,7 @@ pub(crate) fn related_tests_by_evidence(
                 OR (?2 = 1 AND {reported_call_language})
                 OR (?3 = 1 AND {reported_name_language}))"
     ))?;
-    let mut name_reads = Vec::new();
+    let mut untied = Vec::new();
     for site in find_references_for_symbol(
         conn,
         &target_symbol.name,
@@ -3258,7 +3261,7 @@ pub(crate) fn related_tests_by_evidence(
                 continue;
             }
             if is_name_only {
-                name_reads.push(test);
+                untied.push(test);
                 continue;
             }
             tests.push(test);
@@ -3268,10 +3271,11 @@ pub(crate) fn related_tests_by_evidence(
         }
     }
 
-    matched.extend(name_reads.into_iter().take(limit));
+    untied.truncate(limit);
     if tests.len() >= limit {
         return Ok(RelatedTests {
             used: tests,
+            untied,
             matched,
         });
     }
@@ -3291,13 +3295,18 @@ pub(crate) fn related_tests_by_evidence(
             .used
             .retain(|test| seen_ids.insert(test.symbol_id.clone()));
         related
+            .untied
+            .retain(|test| seen_ids.insert(test.symbol_id.clone()));
+        related
             .matched
             .retain(|test| seen_ids.insert(test.symbol_id.clone()));
         tests.append(&mut related.used);
+        untied.append(&mut related.untied);
+        untied.truncate(limit);
         matched.append(&mut related.matched);
-        matched.truncate(limit);
         return Ok(RelatedTests {
             used: tests,
+            untied,
             matched,
         });
     }
@@ -3310,8 +3319,12 @@ pub(crate) fn related_tests_by_evidence(
         |row| row.get(0),
     )?;
     let used = tests;
-    if dunder || definitions > 1 || matched.len() >= limit {
-        return Ok(RelatedTests { used, matched });
+    if dunder || definitions > 1 {
+        return Ok(RelatedTests {
+            used,
+            untied,
+            matched,
+        });
     }
 
     let fts_exists: bool = conn
@@ -3396,7 +3409,11 @@ pub(crate) fn related_tests_by_evidence(
         if keep(&row) && seen_ids.insert(row.symbol_id.clone()) {
             matched.push(row);
             if matched.len() >= limit {
-                return Ok(RelatedTests { used, matched });
+                return Ok(RelatedTests {
+                    used,
+                    untied,
+                    matched,
+                });
             }
         }
     }
@@ -3429,7 +3446,11 @@ pub(crate) fn related_tests_by_evidence(
         }
     }
 
-    Ok(RelatedTests { used, matched })
+    Ok(RelatedTests {
+        used,
+        untied,
+        matched,
+    })
 }
 
 /// Renames each row whose parent is a class or another code type to `Owner.name`, so a list of
