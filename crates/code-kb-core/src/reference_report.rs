@@ -786,9 +786,11 @@ const SYMBOL_CHAIN_SQL: &str = "WITH RECURSIVE chain(symbol_id, depth) AS (
      SELECT s.kind, s.name FROM chain JOIN symbols s ON s.symbol_id = chain.symbol_id
      ORDER BY chain.depth";
 
-const CSHARP_USINGS_SQL: &str = "SELECT COALESCE(signature, '') FROM symbols
-     WHERE kind = 'import' AND language = 'csharp'
-       AND (path = ?1 OR signature LIKE 'global using %')";
+const CSHARP_FILE_ONLY_USINGS_SQL: &str = "SELECT COALESCE(signature, '') FROM symbols
+     WHERE kind = 'import' AND language = 'csharp' AND path = ?1";
+
+const CSHARP_GLOBAL_USINGS_SQL: &str = "SELECT COALESCE(signature, '') FROM symbols
+     WHERE kind = 'import' AND language = 'csharp' AND signature LIKE 'global using %'";
 
 const PREPROCESSOR_CONDITION_SQL: &str = "SELECT json_extract(metadata_json, '$.preprocessorIf')
      FROM symbols WHERE symbol_id = ?1 AND json_valid(metadata_json)";
@@ -1948,6 +1950,9 @@ struct Accounting<'a> {
     statements: RefCell<HashMap<&'static str, Statement<'a>>>,
     external_sources: HashMap<String, bool>,
     msbuild_usings: std::cell::OnceCell<bool>,
+    csharp_global_usings: std::cell::OnceCell<Rc<Vec<String>>>,
+    csharp_file_usings: RefCell<HashMap<String, Rc<Vec<String>>>>,
+    csharp_namespaces: RefCell<HashMap<String, String>>,
     /// Definitions an import reaches, by caller file, receiver, and name.
     import_matches: HashMap<(String, String, String), Vec<ImportMatch>>,
     js: js_modules::JsCaches,
@@ -1980,6 +1985,9 @@ impl<'a> Accounting<'a> {
             statements: RefCell::new(HashMap::new()),
             external_sources: HashMap::new(),
             msbuild_usings: std::cell::OnceCell::new(),
+            csharp_global_usings: std::cell::OnceCell::new(),
+            csharp_file_usings: RefCell::new(HashMap::new()),
+            csharp_namespaces: RefCell::new(HashMap::new()),
             import_matches: HashMap::new(),
             js: js_modules::JsCaches::default(),
             receivers: receiver_types::ReceiverCaches::default(),
@@ -4816,10 +4824,7 @@ impl<'a> Accounting<'a> {
             }
             namespace = Some(self.csharp_namespace(&definition.symbol_id)?);
         }
-        let usings = self.with_statement(CSHARP_USINGS_SQL, |stmt| {
-            stmt.query_map(params![row.path], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let usings = self.csharp_usings(&row.path)?;
         let alias = format!("using {} =", spec.name);
         if usings.iter().any(|using| using.contains(&alias)) {
             return Ok(None);
@@ -4862,10 +4867,7 @@ impl<'a> Accounting<'a> {
         };
         if !qualifier.global {
             let alias = qualifier.path.split('.').next().unwrap_or_default();
-            let aliases = self.with_statement(CSHARP_USINGS_SQL, |stmt| {
-                stmt.query_map(params![row.path], |r| r.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
+            let aliases = self.csharp_usings(&row.path)?;
             if aliases
                 .iter()
                 .filter_map(|using| csharp_using_alias(using))
@@ -5017,13 +5019,41 @@ impl<'a> Accounting<'a> {
         if enclosing == namespace || enclosing.starts_with(&format!("{namespace}.")) {
             return Ok(true);
         }
-        let usings = self.with_statement(CSHARP_USINGS_SQL, |stmt| {
-            stmt.query_map(params![row.path], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let usings = self.csharp_usings(&row.path)?;
         Ok(usings
             .iter()
             .any(|using| csharp_using_namespace(using) == Some(namespace.as_str())))
+    }
+
+    /// The `using` directives in `path` plus any project-wide `global using` directives. Splitting
+    /// the global query lets SQLite seek `idx_symbols_import_path_name` by `path` instead of
+    /// scanning every C# import in the index on every call.
+    fn csharp_usings(&self, path: &str) -> Result<Rc<Vec<String>>, QueryError> {
+        if let Some(cached) = self.csharp_file_usings.borrow().get(path) {
+            return Ok(Rc::clone(cached));
+        }
+        let global = match self.csharp_global_usings.get() {
+            Some(cached) => Rc::clone(cached),
+            None => {
+                let rows = self.with_statement(CSHARP_GLOBAL_USINGS_SQL, |stmt| {
+                    stmt.query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
+                let rc = Rc::new(rows);
+                let _ = self.csharp_global_usings.set(Rc::clone(&rc));
+                rc
+            }
+        };
+        let mut usings = self.with_statement(CSHARP_FILE_ONLY_USINGS_SQL, |stmt| {
+            stmt.query_map(params![path], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        usings.extend(global.iter().cloned());
+        let rc = Rc::new(usings);
+        self.csharp_file_usings
+            .borrow_mut()
+            .insert(path.to_string(), Rc::clone(&rc));
+        Ok(rc)
     }
 
     /// Whether a `.csproj`, `.props`, or `.targets` file of the project holds a `<Using …/>` item.
@@ -5045,14 +5075,26 @@ impl<'a> Accounting<'a> {
     /// The dotted namespace that holds `symbol_id`, read from its `namespace` ancestors; empty
     /// for the global namespace. A removed target starts from its owner in the index.
     fn csharp_namespace(&self, symbol_id: &str) -> Result<String, QueryError> {
+        if let Some(cached) = self.csharp_namespaces.borrow().get(symbol_id) {
+            return Ok(cached.clone());
+        }
         let start = match self.absent.as_ref().filter(|s| s.symbol_id == symbol_id) {
             Some(absent) => match absent.parent_symbol_id.as_deref() {
                 Some(parent) => parent,
-                None => return Ok(String::new()),
+                None => {
+                    self.csharp_namespaces
+                        .borrow_mut()
+                        .insert(symbol_id.to_string(), String::new());
+                    return Ok(String::new());
+                }
             },
             None => symbol_id,
         };
-        csharp_namespace_for_symbol(self.conn, start)
+        let ns = csharp_namespace_for_symbol(self.conn, start)?;
+        self.csharp_namespaces
+            .borrow_mut()
+            .insert(symbol_id.to_string(), ns.clone());
+        Ok(ns)
     }
 
     /// Whether the receiver chain of a Python row names a module of the project: `flask.json`
