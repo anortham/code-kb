@@ -233,6 +233,128 @@ pub(crate) fn fts_index_is_ready(conn: &Connection) -> bool {
         && !fts_content_is_missing(conn, "symbol_names_tri")
 }
 
+/// Marker present in the parent-indexed descendant FTS triggers so older databases upgrade their
+/// triggers in place without repopulating the FTS tables.
+const FTS_TRIGGER_MARKER: &str = "desc_var(";
+
+fn fts_triggers_sql() -> String {
+    let new_is_local = local_variable_predicate("new");
+    let already_indexed = "EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = old.rowid)";
+    let name_already_indexed =
+        "EXISTS (SELECT 1 FROM symbol_names_tri_docsize d WHERE d.id = old.rowid)";
+    let insert_descendants = format!(
+        "WITH RECURSIVE desc_var(symbol_id, rowid, name, signature, doc_comment) AS (
+             SELECT c.symbol_id, c.rowid, c.name, c.signature, c.doc_comment
+             FROM symbols c
+             WHERE (new.kind IN ('function', 'method', 'constructor')
+                    OR (new.kind = 'variable' AND {new_is_local}))
+               AND c.parent_symbol_id = new.symbol_id
+               AND c.kind = 'variable'
+             UNION
+             SELECT c.symbol_id, c.rowid, c.name, c.signature, c.doc_comment
+             FROM desc_var dv
+             JOIN symbols c ON c.parent_symbol_id = dv.symbol_id
+             WHERE c.kind = 'variable'
+         )
+         SELECT rowid, name, signature, doc_comment FROM desc_var"
+    );
+    let update_descendants = format!(
+        "WITH RECURSIVE desc_var(symbol_id, rowid, name, signature, doc_comment) AS (
+             SELECT c.symbol_id, c.rowid, c.name, c.signature, c.doc_comment
+             FROM symbols c
+             WHERE (old.parent_symbol_id IS NOT new.parent_symbol_id OR old.kind IS NOT new.kind)
+               AND (new.kind IN ('function', 'method', 'constructor')
+                    OR (new.kind = 'variable' AND {new_is_local}))
+               AND c.parent_symbol_id = new.symbol_id
+               AND c.kind = 'variable'
+             UNION
+             SELECT c.symbol_id, c.rowid, c.name, c.signature, c.doc_comment
+             FROM desc_var dv
+             JOIN symbols c ON c.parent_symbol_id = dv.symbol_id
+             WHERE c.kind = 'variable'
+         )
+         SELECT rowid, name, signature, doc_comment FROM desc_var"
+    );
+
+    format!(
+        "DROP TRIGGER IF EXISTS symbols_ai;
+        DROP TRIGGER IF EXISTS symbols_ad;
+        DROP TRIGGER IF EXISTS symbols_au;
+
+        CREATE TRIGGER symbols_ai AFTER INSERT ON symbols BEGIN
+            INSERT INTO symbols_fts(rowid, name, signature, doc_comment)
+            SELECT new.rowid, new.name, new.signature, new.doc_comment
+            WHERE NOT {new_is_local};
+            INSERT INTO symbol_names_tri(rowid, name)
+            SELECT new.rowid, new.name
+            WHERE NOT {new_is_local};
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
+            SELECT 'delete', d.rowid, d.name, d.signature, d.doc_comment
+            FROM ({insert_descendants}) d
+            WHERE EXISTS (SELECT 1 FROM symbols_fts_docsize ds WHERE ds.id = d.rowid);
+            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
+            SELECT 'delete', d.rowid, d.name
+            FROM ({insert_descendants}) d
+            WHERE EXISTS (SELECT 1 FROM symbol_names_tri_docsize ds WHERE ds.id = d.rowid);
+        END;
+
+        CREATE TRIGGER symbols_ad AFTER DELETE ON symbols BEGIN
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
+            SELECT 'delete', old.rowid, old.name, old.signature, old.doc_comment
+            WHERE {already_indexed};
+            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
+            SELECT 'delete', old.rowid, old.name
+            WHERE {name_already_indexed};
+        END;
+
+        CREATE TRIGGER symbols_au AFTER UPDATE ON symbols BEGIN
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
+            SELECT 'delete', old.rowid, old.name, old.signature, old.doc_comment
+            WHERE {already_indexed};
+            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
+            SELECT 'delete', old.rowid, old.name
+            WHERE {name_already_indexed};
+            INSERT INTO symbols_fts(rowid, name, signature, doc_comment)
+            SELECT new.rowid, new.name, new.signature, new.doc_comment
+            WHERE NOT {new_is_local};
+            INSERT INTO symbol_names_tri(rowid, name)
+            SELECT new.rowid, new.name
+            WHERE NOT {new_is_local};
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
+            SELECT 'delete', d.rowid, d.name, d.signature, d.doc_comment
+            FROM ({update_descendants}) d
+            WHERE EXISTS (SELECT 1 FROM symbols_fts_docsize ds WHERE ds.id = d.rowid);
+            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
+            SELECT 'delete', d.rowid, d.name
+            FROM ({update_descendants}) d
+            WHERE EXISTS (SELECT 1 FROM symbol_names_tri_docsize ds WHERE ds.id = d.rowid);
+        END;"
+    )
+}
+
+fn fts_triggers_current(conn: &Connection) -> bool {
+    let ai_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='symbols_ai'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    ai_sql.is_some_and(|sql| sql.contains(FTS_TRIGGER_MARKER))
+}
+
+fn upgrade_fts_triggers_if_needed(conn: &Connection) -> rusqlite::Result<()> {
+    if fts_triggers_current(conn) {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if fts_triggers_current(&tx) {
+        return Ok(());
+    }
+    tx.execute_batch(&fts_triggers_sql())?;
+    tx.commit()
+}
+
 /// Ensures the `symbols_fts` (words) and `symbol_names_tri` (name trigrams) FTS5 virtual tables
 /// and their synchronization triggers exist in the SQLite database, and that both hold every
 /// symbol except locals and parameters. An index built under an earlier rule, or one left
@@ -300,11 +422,14 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
     normalize_extractor_facts(conn)?;
 
     if fts_index_is_ready(conn) {
+        upgrade_fts_triggers_if_needed(conn)?;
         return Ok(());
     }
 
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     if fts_index_is_ready(&tx) {
+        drop(tx);
+        upgrade_fts_triggers_if_needed(conn)?;
         return Ok(());
     }
 
@@ -312,11 +437,7 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
     // build; `pragma_guard` restores defaults on every exit path so retained memory stays low.
     pragma_guard.enable_bulk_cache();
 
-    let new_is_local = local_variable_predicate("new");
-    let child_is_local = local_variable_predicate("c");
-    let already_indexed = "EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = old.rowid)";
-    let name_already_indexed =
-        "EXISTS (SELECT 1 FROM symbol_names_tri_docsize d WHERE d.id = old.rowid)";
+    let triggers_sql = fts_triggers_sql();
 
     tx.execute_batch(&format!(
         "CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
@@ -335,80 +456,7 @@ pub fn ensure_fts_index(conn: &Connection) -> Result<(), rusqlite::Error> {
             tokenize='trigram'
         );
 
-        DROP TRIGGER IF EXISTS symbols_ai;
-        DROP TRIGGER IF EXISTS symbols_ad;
-        DROP TRIGGER IF EXISTS symbols_au;
-
-        CREATE TRIGGER symbols_ai AFTER INSERT ON symbols BEGIN
-            INSERT INTO symbols_fts(rowid, name, signature, doc_comment)
-            SELECT new.rowid, new.name, new.signature, new.doc_comment
-            WHERE NOT {new_is_local};
-            INSERT INTO symbol_names_tri(rowid, name)
-            SELECT new.rowid, new.name
-            WHERE NOT {new_is_local};
-            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
-            SELECT 'delete', c.rowid, c.name, c.signature, c.doc_comment
-            FROM symbols c
-            WHERE (new.kind IN ('function', 'method', 'constructor')
-                   OR (new.kind = 'variable' AND {new_is_local}))
-              AND c.path = new.path
-              AND c.kind = 'variable'
-              AND {child_is_local}
-              AND EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = c.rowid);
-            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
-            SELECT 'delete', c.rowid, c.name
-            FROM symbols c
-            WHERE (new.kind IN ('function', 'method', 'constructor')
-                   OR (new.kind = 'variable' AND {new_is_local}))
-              AND c.path = new.path
-              AND c.kind = 'variable'
-              AND {child_is_local}
-              AND EXISTS (SELECT 1 FROM symbol_names_tri_docsize d WHERE d.id = c.rowid);
-        END;
-
-        CREATE TRIGGER symbols_ad AFTER DELETE ON symbols BEGIN
-            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
-            SELECT 'delete', old.rowid, old.name, old.signature, old.doc_comment
-            WHERE {already_indexed};
-            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
-            SELECT 'delete', old.rowid, old.name
-            WHERE {name_already_indexed};
-        END;
-
-        CREATE TRIGGER symbols_au AFTER UPDATE ON symbols BEGIN
-            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
-            SELECT 'delete', old.rowid, old.name, old.signature, old.doc_comment
-            WHERE {already_indexed};
-            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
-            SELECT 'delete', old.rowid, old.name
-            WHERE {name_already_indexed};
-            INSERT INTO symbols_fts(rowid, name, signature, doc_comment)
-            SELECT new.rowid, new.name, new.signature, new.doc_comment
-            WHERE NOT {new_is_local};
-            INSERT INTO symbol_names_tri(rowid, name)
-            SELECT new.rowid, new.name
-            WHERE NOT {new_is_local};
-            INSERT INTO symbols_fts(symbols_fts, rowid, name, signature, doc_comment)
-            SELECT 'delete', c.rowid, c.name, c.signature, c.doc_comment
-            FROM symbols c
-            WHERE (old.parent_symbol_id IS NOT new.parent_symbol_id OR old.kind IS NOT new.kind)
-              AND (new.kind IN ('function', 'method', 'constructor')
-                   OR (new.kind = 'variable' AND {new_is_local}))
-              AND c.path = new.path
-              AND c.kind = 'variable'
-              AND {child_is_local}
-              AND EXISTS (SELECT 1 FROM symbols_fts_docsize d WHERE d.id = c.rowid);
-            INSERT INTO symbol_names_tri(symbol_names_tri, rowid, name)
-            SELECT 'delete', c.rowid, c.name
-            FROM symbols c
-            WHERE (old.parent_symbol_id IS NOT new.parent_symbol_id OR old.kind IS NOT new.kind)
-              AND (new.kind IN ('function', 'method', 'constructor')
-                   OR (new.kind = 'variable' AND {new_is_local}))
-              AND c.path = new.path
-              AND c.kind = 'variable'
-              AND {child_is_local}
-              AND EXISTS (SELECT 1 FROM symbol_names_tri_docsize d WHERE d.id = c.rowid);
-        END;
+        {triggers_sql}
 
         INSERT INTO symbols_fts(symbols_fts) VALUES('delete-all');
         INSERT INTO symbol_names_tri(symbol_names_tri) VALUES('delete-all');
