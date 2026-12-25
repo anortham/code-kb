@@ -112,7 +112,7 @@ fn test_blast_radius_multi_hop_and_likely_tests() {
     // Formatted output verification
     let formatted = format_blast_radius(&result);
     assert!(formatted.contains("## Blast Radius & Test Impact (Symbol: base_calc)"));
-    assert!(formatted.contains("### Likely Tests to Run (1 returned)"));
+    assert!(formatted.contains("### Likely Tests to Run (1 row returned)"));
     assert!(
         formatted.contains("tests/core_test.rs:\n  - `test_base_calc` [line 1] (direct caller)")
     );
@@ -502,7 +502,7 @@ fn blast_radius_reports_requested_limit_truncation_before_output_truncation() {
     assert_eq!(limited_json["likely_tests_truncated"], true);
     assert_eq!(limited_json["impacted_symbols_truncated"], true);
     let limited_text = format_blast_radius(&limited);
-    assert!(limited_text.contains("Likely Tests to Run (1 returned)"));
+    assert!(limited_text.contains("Likely Tests to Run (1 row returned)"));
     assert!(limited_text.contains("Showing 1 of "));
 
     let exact_one = compute_blast_radius(&conn, &["base_calc"], &[], 1, 1).unwrap();
@@ -1413,6 +1413,77 @@ fn a_test_that_only_the_callers_report_ties_to_the_target_joins_the_tests_the_wa
         ],
         "{}",
         format_blast_radius(&result)
+    );
+}
+
+#[test]
+fn a_test_that_calls_an_untyped_receiver_joins_a_walk_with_a_caller_and_a_test() {
+    let (_temp, workspace, conn) = scanned(&[
+        (
+            "src/app/command.py",
+            "class Command:\n    def execute(self):\n        return None\n\n    def run(self):\n        return self.execute()\n",
+        ),
+        (
+            "tests/test_command.py",
+            "from app.command import Command\n\n\ndef test_built():\n    cmd = Command()\n    assert cmd.execute() is None\n\n\ndef test_passed(thing):\n    assert thing.execute() is None\n",
+        ),
+    ]);
+
+    let result = blast_radius_op(&workspace, &conn, Some("execute"), None, 2, 20).unwrap();
+
+    assert_eq!(
+        reasons(&result),
+        [
+            ("test_built", "direct caller"),
+            ("test_passed", "calls it by name only (find_references)"),
+        ],
+        "{}",
+        format_blast_radius(&result)
+    );
+}
+
+#[test]
+fn a_module_variable_whose_name_starts_with_test_is_no_test_to_run() {
+    let (_temp, workspace, conn) = scanned(&[
+        (
+            "src/app/core.py",
+            "class App:\n    def __init__(self, name):\n        self.name = name\n",
+        ),
+        (
+            "tests/apps/one.py",
+            "from app.core import App\n\ntestapp = App(\"one\")\n",
+        ),
+        (
+            "tests/test_core.py",
+            "from app.core import App\n\n\ndef test_name():\n    assert App(\"two\").name == \"two\"\n",
+        ),
+    ]);
+
+    let result = code_kb_core::ops::blast_radius_selected_op_with_options(
+        &workspace,
+        None,
+        &conn,
+        Some(code_kb_core::ops::SymbolSelector::Name("App".to_string())),
+        None,
+        2,
+        20,
+        true,
+    )
+    .unwrap();
+
+    let tests: Vec<&str> = result
+        .likely_tests
+        .iter()
+        .map(|test| test.name.as_str())
+        .collect();
+    assert_eq!(tests, ["test_name"]);
+    assert!(
+        result
+            .impacted_symbols
+            .iter()
+            .any(|row| row.name == "testapp" && row.kind == "variable"),
+        "{:?}",
+        result.impacted_symbols
     );
 }
 

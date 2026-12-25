@@ -1299,6 +1299,13 @@ fn context_tests_section(slice: &ContextSlice) -> String {
             "test",
         ));
     }
+    if slice.tests_left_out > 0 {
+        out.push_str(&format!(
+            "… {} more indirect {}; blast_radius lists them.\n",
+            slice.tests_left_out,
+            plural(slice.tests_left_out, "test")
+        ));
+    }
     out.push('\n');
     out
 }
@@ -1537,6 +1544,18 @@ pub fn format_references_page(
         end - start,
         refs.len(),
         format_references(target_name, &refs[start..end], direction, limit)
+    )
+}
+
+/// The line that says how many calls a callee list leaves out, or nothing when it lists them all.
+pub fn untied_callees_line(untied: usize) -> String {
+    if untied == 0 {
+        return String::new();
+    }
+    format!(
+        "Not listed: {untied} more {} that the index ties to no definition, such as a library call. Set include_external to list {}.\n",
+        plural(untied, "call"),
+        if untied == 1 { "it" } else { "them" }
     )
 }
 
@@ -3534,7 +3553,11 @@ fn format_blast_radius_with_page(
         out.push_str(&shown_of(
             result.likely_tests.len(),
             result.likely_tests_found,
-            "likely tests",
+            if result.seed_type == "symbol" {
+                "likely test rows"
+            } else {
+                "likely test rows (a row can stand for several tests)"
+            },
         ));
     }
     if result.impacted_symbols_truncated && !paged {
@@ -3551,15 +3574,16 @@ fn format_blast_radius_with_page(
     if !test_rows.is_empty() {
         if paged {
             out.push_str(&format!(
-                "### Likely Tests to Run ({} shown at offset {}; {} found)\n",
+                "### Likely Tests to Run ({} rows shown at offset {}; {} rows found)\n",
                 test_rows.len(),
                 offset,
                 result.likely_tests_found
             ));
         } else {
             out.push_str(&format!(
-                "### Likely Tests to Run ({} returned)\n",
-                result.likely_tests.len()
+                "### Likely Tests to Run ({} {} returned)\n",
+                result.likely_tests.len(),
+                plural(result.likely_tests.len(), "row")
             ));
         }
 
@@ -3599,7 +3623,7 @@ fn format_blast_radius_with_page(
         out.push('\n');
     } else if paged && result.likely_tests_found > 0 {
         out.push_str(&format!(
-            "### Likely Tests to Run (0 shown at offset {}; {} found)\nNo tests at this offset.\n\n",
+            "### Likely Tests to Run (0 rows shown at offset {}; {} rows found)\nNo tests at this offset.\n\n",
             offset, result.likely_tests_found
         ));
     } else if result.likely_tests_truncated
@@ -4949,7 +4973,7 @@ mod tests {
 
         let formatted = format_blast_radius(&res);
         assert!(formatted.contains("## Blast Radius & Test Impact (Symbol: do_work)"));
-        assert!(formatted.contains("### Likely Tests to Run (1 returned)"));
+        assert!(formatted.contains("### Likely Tests to Run (1 row returned)"));
         assert!(
             formatted.contains("tests/work_test.rs:\n  - `test_do_work` [line 15] (direct caller)")
         );
@@ -5144,7 +5168,7 @@ mod tests {
 
         let formatted = format_blast_radius(&res);
 
-        assert!(formatted.contains("### Likely Tests to Run (25 returned)"));
+        assert!(formatted.contains("### Likely Tests to Run (25 rows returned)"));
         assert!(
             formatted.contains("  - `test_25` [line 250]"),
             "{formatted}"
@@ -5379,6 +5403,7 @@ mod tests {
             related_tests: Vec::new(),
             callers: Some(ContextCallers::default()),
             tests: Vec::new(),
+            tests_left_out: 0,
             open_ends: Vec::new(),
             conventions: Vec::new(),
         }

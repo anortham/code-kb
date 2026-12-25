@@ -1225,7 +1225,7 @@ impl McpServer {
                                     include_external,
                                     path.as_deref(),
                                 ) {
-                                    Ok((refs, total)) => (name, refs, Some(total)),
+                                    Ok(page) => (name, page.sites, Some((page.total, page.untied))),
                                     Err(error) => {
                                         return CallToolResult::error(error.to_string());
                                     }
@@ -1264,7 +1264,9 @@ impl McpServer {
                                     offset,
                                     include_external,
                                 ) {
-                                    Ok((refs, total)) => (selected.name, refs, Some(total)),
+                                    Ok(page) => {
+                                        (selected.name, page.sites, Some((page.total, page.untied)))
+                                    }
                                     Err(error) => {
                                         return CallToolResult::error(error.to_string());
                                     }
@@ -1289,10 +1291,10 @@ impl McpServer {
 
                     let output = if limit == 0 {
                         ZERO_LIMIT_NOTICE.to_string()
-                    } else if let Some(total) = page_total {
+                    } else if let Some((total, untied)) = page_total {
                         code_kb_core::formatters::format_references_window(
                             &target, &refs, direction, limit, offset, total,
-                        )
+                        ) + &code_kb_core::formatters::untied_callees_line(untied)
                     } else {
                         code_kb_core::formatters::format_references_page(
                             &target, &refs, direction, limit, offset,

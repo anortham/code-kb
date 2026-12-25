@@ -884,7 +884,7 @@ fn context_slice_within(
     )?;
     let return_type = queries::find_unspelled_return_type(conn, &target_symbol)?;
     let related_types = queries::find_related_types(conn, &target_symbol, 10)?;
-    let related_tests = queries::find_related_tests(conn, &target_symbol, 5)?;
+    let related = queries::related_tests_by_evidence(conn, &target_symbol, 5)?;
     let conventions = queries::find_sibling_conventions(conn, &target_symbol)?;
     let report = reference_report_for_impact_within(
         conn,
@@ -894,9 +894,23 @@ fn context_slice_within(
     )
     .ok();
     let callers = report.as_ref().map(context_callers);
-    let mut tests = context_tests(conn, &workspace.root, report.as_ref(), &related_tests)?;
+    let mut tests = report
+        .as_ref()
+        .map(|report| report.tests.clone())
+        .unwrap_or_default();
+    append_related_tests(conn, &workspace.root, &mut tests, &related.used, None)?;
     let impact = context_impact(workspace, conn, &target_symbol, report)?;
-    append_impact_tests(conn, &workspace.root, &mut tests, &impact.likely_tests)?;
+    let tests_left_out =
+        append_impact_tests(conn, &workspace.root, &mut tests, &impact.likely_tests)?;
+    let free = crate::formatters::CONTEXT_TESTS_SHOWN.saturating_sub(tests.len());
+    append_related_tests(
+        conn,
+        &workspace.root,
+        &mut tests,
+        &related.matched[..free.min(related.matched.len())],
+        Some(NAME_MATCH_REASON),
+    )?;
+    let related_tests = related.used.into_iter().chain(related.matched).collect();
     let open_ends = impact.open_ends;
 
     Ok(ContextSlice {
@@ -908,10 +922,13 @@ fn context_slice_within(
         related_tests,
         callers,
         tests,
+        tests_left_out,
         open_ends,
         conventions,
     })
 }
+
+const NAME_MATCH_REASON: &str = "name or text match only";
 
 /// The proven and likely sites of each label that a context shows before it folds the rest.
 const CONTEXT_SITES_PER_LABEL: usize = 8;
@@ -948,17 +965,15 @@ fn context_callers(report: &ReferenceReport) -> ContextCallers {
     }
 }
 
-/// The tests of the callers report, then each related test that it does not list, with the
-/// command that runs it when the runner is known.
-fn context_tests(
+/// Adds each related test that `tests` does not list, with the command that runs it when the
+/// runner is known.
+fn append_related_tests(
     conn: &Connection,
     root: &Path,
-    report: Option<&ReferenceReport>,
+    tests: &mut Vec<CallingTest>,
     related: &[Symbol],
-) -> Result<Vec<CallingTest>, OpError> {
-    let mut tests: Vec<CallingTest> = report
-        .map(|report| report.tests.clone())
-        .unwrap_or_default();
+    reason: Option<&str>,
+) -> Result<(), OpError> {
     let mut seen: HashSet<(String, usize)> = tests
         .iter()
         .map(|test| (test.path.clone(), test.line))
@@ -970,7 +985,7 @@ fn context_tests(
         .filter(|place| !seen.contains(place))
         .collect();
     if places.is_empty() {
-        return Ok(tests);
+        return Ok(());
     }
     let mut commanded: HashMap<(String, usize), CallingTest> = tests_at(conn, root, &places)?
         .into_iter()
@@ -981,39 +996,42 @@ fn context_tests(
         if !seen.insert((path.clone(), line)) {
             continue;
         }
-        tests.push(
-            commanded
-                .remove(&(path.clone(), line))
-                .unwrap_or_else(|| CallingTest {
-                    reason: None,
-                    symbol_id: symbol.symbol_id.clone(),
-                    name: symbol.name.clone(),
-                    path,
-                    line,
-                    command: None,
-                    name_only: false,
-                }),
-        );
+        let mut test = commanded
+            .remove(&(path.clone(), line))
+            .unwrap_or_else(|| CallingTest {
+                reason: None,
+                symbol_id: symbol.symbol_id.clone(),
+                name: symbol.name.clone(),
+                path,
+                line,
+                command: None,
+                name_only: false,
+            });
+        test.reason = reason.map(str::to_string).or(test.reason);
+        tests.push(test);
     }
-    Ok(tests)
+    Ok(())
 }
 
+/// Fills the free places of a context with the tests of the impact walk, and returns how many
+/// more of them the context leaves out.
 fn append_impact_tests(
     conn: &Connection,
     root: &Path,
     tests: &mut Vec<CallingTest>,
     walked: &[TestTarget],
-) -> Result<(), OpError> {
+) -> Result<usize, OpError> {
     let remaining = crate::formatters::CONTEXT_TESTS_SHOWN.saturating_sub(tests.len());
-    if remaining == 0 || walked.is_empty() {
-        return Ok(());
-    }
     let mut seen: HashSet<_> = tests.iter().map(|t| (t.path.as_str(), t.line)).collect();
-    let candidates: Vec<_> = walked
+    let mut candidates: Vec<_> = walked
         .iter()
         .filter(|t| seen.insert((&t.path, t.line)))
-        .take(remaining)
         .collect();
+    let left_out = candidates.len().saturating_sub(remaining);
+    candidates.truncate(remaining);
+    if candidates.is_empty() {
+        return Ok(left_out);
+    }
     let places: Vec<_> = candidates
         .iter()
         .map(|t| (t.path.clone(), t.line))
@@ -1027,7 +1045,7 @@ fn append_impact_tests(
             tests.push(test);
         }
     }
-    Ok(())
+    Ok(left_out)
 }
 
 fn context_impact(
@@ -1947,12 +1965,12 @@ fn with_calling_tests(
     let needs_tests = res.likely_tests.is_empty() && !res.likely_tests_truncated;
     let needs_callers = res.impacted_symbols.is_empty() && !res.impacted_symbols_truncated;
     let joins_callers = !res.impacted_symbols_truncated;
-    let reads_unlisted = !needs_tests
+    let misses_sites = !needs_tests
         && !needs_callers
         && joins_callers
         && !res.likely_tests_truncated
-        && queries::has_member_read_outside(conn, &target, &listed_rows(&res))?;
-    if !needs_tests && !needs_callers && !reads_unlisted {
+        && queries::has_unlisted_site(conn, &target, &listed_rows(&res))?;
+    if !needs_tests && !needs_callers && !misses_sites {
         return Ok(res);
     }
     let report = match known_report {
@@ -2957,6 +2975,7 @@ mod tests {
                 access_counts: None,
             }),
             tests: Vec::new(),
+            tests_left_out: 0,
             open_ends: Vec::new(),
             conventions: Vec::new(),
         };
