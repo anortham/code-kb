@@ -134,6 +134,16 @@ test('cargo-binstall downloads the published archive format for every release ta
   }
 });
 
+test('the Linux release binaries support glibc 2.34', () => {
+  const workflow = text('.github/workflows/release-binaries.yml');
+  assert.match(workflow, /- os: ubuntu-22\.04\n\s+target: x86_64-unknown-linux-gnu\n/);
+  assert.match(workflow, /- os: ubuntu-22\.04-arm\n\s+target: aarch64-unknown-linux-gnu\n/);
+  const floor = workflow.indexOf('- name: Verify the glibc floor');
+  assert.ok(floor > workflow.indexOf('- name: Stage release package'));
+  assert.ok(floor < workflow.indexOf('- name: Create release archive'));
+  assert.match(workflow, /MAX_GLIBC=2\.34\n\s+for binary in code-kb julie-extract; do/);
+});
+
 test('only the release publishing job has contents write permission', () => {
   const workflow = text('.github/workflows/release-binaries.yml');
   assert.match(workflow, /^permissions:\n  actions: read\n  contents: read$/m);

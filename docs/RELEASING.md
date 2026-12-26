@@ -259,7 +259,9 @@ The atomic push in section 3.5 pushes the tag `vX.Y.Z`, which triggers
 ### What GitHub Actions Does:
 1. Confirms the tag or dispatch version matches Cargo and every plugin manifest, then waits up to
    60 minutes for CI to pass on the exact commit. It fails when CI fails or does not finish.
-2. Matrix builds binaries on `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`, `macos-15-intel`, `windows-latest`, and `windows-11-arm`.
+2. Matrix builds binaries on `ubuntu-22.04`, `ubuntu-22.04-arm`, `macos-latest`, `macos-15-intel`, `windows-latest`, and `windows-11-arm`.
+   The Linux jobs fail when `code-kb` or the bundled `julie-extract` needs glibc later than 2.34,
+   because that binary fails or prints a loader warning on Ubuntu 22.04, Debian 12, or RHEL 9.
 3. Downloads and verifies the pinned `julie-extract` binary matching `scripts/julie-pins.json`.
 4. Packages `code-kb`, `julie-extract`, `README.md`, `LICENSE-MIT`, and `LICENSE-APACHE`.
 5. Generates `.sha256` checksums for each archive.

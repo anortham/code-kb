@@ -179,7 +179,7 @@ binary yourself.
 
 - **GitHub Releases:** download the archive for your platform from
   [GitHub Releases](https://github.com/anortham/code-kb/releases):
-  - Linux x86_64 and ARM64 (`.tar.gz`)
+  - Linux x86_64 and ARM64 (`.tar.gz`), glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9)
   - macOS Apple Silicon and Intel (`.tar.gz`)
   - Windows x86_64 and ARM64 (`.zip`)
 
