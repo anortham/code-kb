@@ -71,10 +71,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             exe_suffix: ""
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             exe_suffix: ""
           - os: macos-latest
@@ -153,6 +153,21 @@ jobs:
           echo "Bundled julie-extract binary into release package"
 
           echo "pkg_dir=$PKG_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the glibc floor
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          MAX_GLIBC=2.34
+          for binary in code-kb julie-extract; do
+            needed="$(objdump -T "${{ steps.stage.outputs.pkg_dir }}/$binary" \
+              | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
+            echo "$binary needs glibc ${needed}; the limit is ${MAX_GLIBC}"
+            if [[ -z "$needed" || "$(printf '%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]]; then
+              echo "$binary does not support Ubuntu 22.04, Debian 12 and RHEL 9." >&2
+              exit 1
+            fi
+          done
 
       - name: Create release archive
         id: archive

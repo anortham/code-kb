@@ -4,7 +4,7 @@
 language conformance test reads the installed `julie-extract languages --json`
 report at runtime, then checks that both the fixture directory set and
 `evals/languages/fixtures.json` match it. The current pinned report is Julie
-3.17.0 with 42 language IDs.
+3.17.1 with 42 language IDs.
 
 Fixture sources live under `evals/languages/tests/<language>/` so they are
 excluded from this repository's default searches. Paths in the table and
@@ -161,6 +161,9 @@ keeps schema 9 and extraction contract 4. SQL scripts without semicolons parse, 
 PL/pgSQL bodies, MySQL routines and events, and SQLite virtual tables. Queries on these files
 return the tables, references and calls that parse errors hid before.
 The first query refreshes an older index.
+
+[Julie 3.17.1](https://github.com/anortham/julie-extractors/releases/tag/v3.17.1)
+gives the same extraction output. Its Linux binaries start on glibc 2.34 or later.
 
 ## Julie 3.16 test selection facts
 
