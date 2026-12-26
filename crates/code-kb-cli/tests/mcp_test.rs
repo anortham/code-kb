@@ -732,6 +732,16 @@ fn test_mcp_blast_radius_stdio_handshake_and_tools() {
     assert_eq!(tool_names, TOOLS);
     assert!(!tool_names.contains(&"replace_symbol_body"));
     assert!(!tool_names.contains(&"edit_file"));
+    let lookup = tools
+        .iter()
+        .find(|tool| tool["name"] == "lookup_symbol")
+        .unwrap();
+    assert!(
+        lookup["inputSchema"]["properties"]["is_test"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Exact name matches")
+    );
     let skeleton_description = tools
         .iter()
         .find(|tool| tool["name"] == "file_skeleton")

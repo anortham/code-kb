@@ -98,7 +98,7 @@ No test calls or uses `sanitize_error_message` in the index; blast_radius(symbol
 - fn home_candidates() -&gt; Vec&lt;String&gt; (crates/code-kb-core/src/telemetry.rs:782)
 
 <span class="h">### Open Ends</span>
-No indexed code calls these symbols, so the walk stopped at them. The runtime, a framework, a library, or a call that the index cannot tie may call them, or nothing does. Tests that reach the target through these symbols may be missing:
+The walk stopped at these symbols. Other callers may appear in find_references or only at runtime. Tests may be missing. Run the full test suite.
   - function `main` (crates/code-kb-cli/src/main.rs:356)</pre>
 
     <pre class="demo-pane" id="pane-blast" data-view="blast" hidden>$ code-kb blast-radius mask_home_paths_with
@@ -111,7 +111,7 @@ crates/code-kb-core/src/telemetry.rs:
 The walk stopped at depth 2. A `depth` of 5 lists 11 additional distinct test rows.
 
 <span class="h">### Open Ends</span>
-No indexed code calls these symbols, so the walk stopped at them. The runtime, a framework, a library, or a call that the index cannot tie may call them, or nothing does. Tests that reach the target through these symbols may be missing:
+The walk stopped at these symbols. Other callers may appear in find_references or only at runtime. Tests may be missing. Run the full test suite.
   - function `main` (crates/code-kb-cli/src/main.rs:356)
 
 <span class="h">### Downstream Impact (5 returned)</span>
