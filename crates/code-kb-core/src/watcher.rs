@@ -1172,9 +1172,9 @@ fn process_events(
         }
         if !events.is_empty() {
             let batch = std::mem::take(&mut events);
-            let requires_reconciliation = batch
-                .iter()
-                .any(|event| event_requires_reconciliation(event, workspace, registrations));
+            let requires_reconciliation = batch.iter().any(|event| {
+                event_requires_reconciliation(event, workspace, registrations, &mut ignore_matcher)
+            });
             forget_removed_directories(&batch, debouncer, workspace, registrations);
             if requires_reconciliation {
                 trace!("Reconciling directory events");
@@ -1310,6 +1310,7 @@ fn event_requires_reconciliation(
     event: &DebouncedEvent,
     workspace: &Workspace,
     registrations: &RegisteredDirectories,
+    ignore_matcher: &mut IncrementalIgnore,
 ) -> bool {
     if event.need_rescan() {
         return true;
@@ -1320,13 +1321,6 @@ fn event_requires_reconciliation(
     if event.paths.is_empty() {
         return true;
     }
-    let mut ignore_matcher = match workspace_walk_builder(&workspace.canonical_root)
-        .build_matchers()
-        .pop()
-    {
-        Some(matcher) => matcher,
-        None => return true,
-    };
     let directory_event = matches!(
         event.kind,
         EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
@@ -1344,16 +1338,18 @@ fn event_requires_reconciliation(
         if !relative.is_empty() && is_hard_excluded(&relative) {
             return false;
         }
-        let (matched, _) = ignore_matcher.matched_with_errors(Path::new(&relative), true);
-        if matched.is_ignore() {
-            return false;
-        }
         if relative.is_empty() {
             return directory_event || unknown_event;
         }
-        let is_registered = registrations.contains(&RegistrationPath::new(&absolute));
-        let directory_path = absolute.is_dir() || is_registered;
-        directory_event || unknown_event || directory_path
+        if !directory_event
+            && !unknown_event
+            && !absolute.is_dir()
+            && !registrations.contains(&RegistrationPath::new(&absolute))
+        {
+            return false;
+        }
+        let (matched, error) = ignore_matcher.matched_with_errors(Path::new(&relative), true);
+        error.is_some() || !matched.is_ignore()
     })
 }
 
@@ -1462,6 +1458,10 @@ mod tests {
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, "pub fn current() {}\n").unwrap();
         let workspace = Workspace::new(root.clone());
+        let mut matcher = workspace_walk_builder(&workspace.canonical_root)
+            .build_matchers()
+            .pop()
+            .unwrap();
         let mut registrations = RegisteredDirectories::default();
         registrations.insert(RegistrationPath::new(root), 0, None);
 
@@ -1481,18 +1481,21 @@ mod tests {
         assert!(!event_requires_reconciliation(
             &renamed,
             &workspace,
-            &registrations
+            &registrations,
+            &mut matcher
         ));
         assert!(!event_requires_reconciliation(
             &accessed,
             &workspace,
-            &registrations
+            &registrations,
+            &mut matcher
         ));
         let pathless = debounced_event(EventKind::Create(CreateKind::File), &[]);
         assert!(event_requires_reconciliation(
             &pathless,
             &workspace,
-            &registrations
+            &registrations,
+            &mut matcher
         ));
     }
 
@@ -1506,6 +1509,10 @@ mod tests {
         std::fs::create_dir_all(root.join("ignored")).unwrap();
         std::fs::create_dir_all(root.join("target")).unwrap();
         let workspace = Workspace::new(root.clone());
+        let mut matcher = workspace_walk_builder(&workspace.canonical_root)
+            .build_matchers()
+            .pop()
+            .unwrap();
         let mut registrations = RegisteredDirectories::default();
         registrations.insert(RegistrationPath::new(root), 0, None);
 
@@ -1516,7 +1523,7 @@ mod tests {
         ] {
             let event = debounced_event(EventKind::Create(CreateKind::Folder), &[path.as_path()]);
             assert_eq!(
-                event_requires_reconciliation(&event, &workspace, &registrations),
+                event_requires_reconciliation(&event, &workspace, &registrations, &mut matcher),
                 expected,
                 "unexpected reconciliation result for {}",
                 path.display()

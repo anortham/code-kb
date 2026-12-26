@@ -7570,7 +7570,7 @@ type FactRow = (String, usize, String, serde_json::Value, Option<String>);
 /// metadata for the query's longest literal piece, and the path filter.
 fn lookup_fact_rows(
     conn: &Connection,
-    families: &[&str],
+    pattern_filter: &str,
     fragment: Option<&str>,
     path_filter: Option<&str>,
 ) -> Result<Vec<FactRow>, QueryError> {
@@ -7590,12 +7590,11 @@ fn lookup_fact_rows(
         "SELECT sf.path, sf.start_line, sf.pattern_id, sf.metadata_json, s.name
          FROM structural_facts sf
          LEFT JOIN symbols s ON sf.containing_symbol_id = s.symbol_id
-         WHERE {families}
-           AND sf.metadata_json IS NOT NULL
+         WHERE sf.metadata_json IS NOT NULL
            AND (:fragment IS NULL OR sf.metadata_json LIKE :fragment ESCAPE '\\')
+           AND {pattern_filter}
            AND (:path IS NULL OR replace(sf.path, '\\', '/') = :path COLLATE NOCASE
                 OR replace(sf.path, '\\', '/') LIKE :dir_prefix ESCAPE '\\')",
-        families = family_clause("sf.pattern_id", families),
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
@@ -7624,12 +7623,33 @@ fn lookup_fact_rows(
     Ok(out)
 }
 
+/// Seek to each distinct pattern in the extractor index before matching route families.
+fn route_pattern_filter() -> String {
+    format!(
+        "sf.pattern_id IN (
+            WITH RECURSIVE patterns(pattern_id) AS (
+                SELECT min(pattern_id) FROM structural_facts
+                UNION ALL
+                SELECT (SELECT min(pattern_id) FROM structural_facts WHERE pattern_id > p.pattern_id)
+                FROM patterns p WHERE p.pattern_id IS NOT NULL
+            )
+            SELECT pattern_id FROM patterns WHERE {}
+        )",
+        family_clause("pattern_id", ROUTE_FAMILIES)
+    )
+}
+
 fn route_facts(
     conn: &Connection,
     route: &RouteQuery,
     path_filter: Option<&str>,
 ) -> Result<Vec<(bool, crate::models::LookupFact)>, QueryError> {
-    let rows = lookup_fact_rows(conn, ROUTE_FAMILIES, route.fragment.as_deref(), path_filter)?;
+    let rows = lookup_fact_rows(
+        conn,
+        &route_pattern_filter(),
+        route.fragment.as_deref(),
+        path_filter,
+    )?;
     let mut out = Vec::new();
     for (path, line, pattern_id, metadata, container) in rows {
         let text = |key: &str| metadata.get(key).and_then(|value| value.as_str());
@@ -7691,7 +7711,12 @@ fn config_facts(
     let wanted = query.trim_start_matches("$.").to_lowercase();
     let last = wanted.rsplit('.').next().filter(|s| !s.is_empty());
     let suffix = format!(".{wanted}");
-    let rows = lookup_fact_rows(conn, CONFIG_FAMILIES, last, path_filter)?;
+    let rows = lookup_fact_rows(
+        conn,
+        &family_clause("sf.pattern_id", CONFIG_FAMILIES),
+        last,
+        path_filter,
+    )?;
     let mut out = Vec::new();
     for (path, line, pattern_id, metadata, _) in rows {
         let Some(key) = config_key_path(&metadata) else {
@@ -11629,6 +11654,37 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn route_lookup_skips_repeated_unrelated_patterns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE structural_facts (pattern_id TEXT NOT NULL);
+             CREATE INDEX by_pattern ON structural_facts(pattern_id);
+             INSERT INTO structural_facts VALUES ('a.route.v1'), ('z.route_handler.v1'),
+                 ('json.property.v1'), ('z.route_handler.v1');",
+        )
+        .unwrap();
+        let sql = format!(
+            "SELECT count(*) FROM structural_facts sf WHERE {}",
+            route_pattern_filter()
+        );
+        let steps = || {
+            let mut statement = conn.prepare(&sql).unwrap();
+            assert_eq!(
+                statement.query_row([], |row| row.get::<_, i64>(0)).unwrap(),
+                3
+            );
+            statement.get_status(rusqlite::StatementStatus::VmStep)
+        };
+        let baseline = steps();
+        conn.execute_batch(
+            "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<2000)
+             INSERT INTO structural_facts SELECT 'json.property.v1' FROM rows;",
+        )
+        .unwrap();
+        assert!(steps() < baseline * 2);
     }
 
     #[test]

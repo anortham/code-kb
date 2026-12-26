@@ -540,26 +540,32 @@ pub(crate) fn inherited_group_arity(
     Ok(arity::widened_by_ancestors(&mut accounting, target, own.clone())?.or(Some(own)))
 }
 
+fn overload_group_sql(has_owner: bool) -> String {
+    let owner = if has_owner {
+        "parent_symbol_id = ?4"
+    } else {
+        "parent_symbol_id IS NULL"
+    };
+    format!(
+        "SELECT symbol_id FROM symbols
+         WHERE name = ?1 AND path = ?2 AND kind = ?3 AND {owner}
+         ORDER BY start_line, symbol_id"
+    )
+}
+
 /// The selected symbol and its overloads: the symbols with its name, owner, kind, and file.
 pub(crate) fn overload_group(
     conn: &Connection,
     target: &Symbol,
 ) -> Result<Vec<Symbol>, QueryError> {
-    let mut stmt = conn.prepare(
-        "SELECT symbol_id FROM symbols
-         WHERE name = ?1 AND path = ?2 AND kind = ?3 AND parent_symbol_id IS ?4
-         ORDER BY start_line, symbol_id",
-    )?;
+    let mut stmt = conn.prepare(&overload_group_sql(target.parent_symbol_id.is_some()))?;
+    let bindings = [&target.name, &target.path, &target.kind]
+        .into_iter()
+        .chain(target.parent_symbol_id.as_ref());
     let ids = stmt
-        .query_map(
-            params![
-                target.name,
-                target.path,
-                target.kind,
-                target.parent_symbol_id
-            ],
-            |row| row.get::<_, String>(0),
-        )?
+        .query_map(rusqlite::params_from_iter(bindings), |row| {
+            row.get::<_, String>(0)
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut group = vec![target.clone()];
     for id in ids.into_iter().filter(|id| *id != target.symbol_id) {
@@ -7030,6 +7036,32 @@ mod tests {
             "typed receiver-chain SQL should bind status without expanding the proof: plain={} chain={}",
             plain.len(),
             with_chain.len()
+        );
+    }
+
+    #[test]
+    fn top_level_overloads_seek_by_name_and_kind() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (symbol_id TEXT, name TEXT, kind TEXT, path TEXT,
+                parent_symbol_id TEXT, start_line INTEGER);
+             CREATE INDEX idx_symbols_path ON symbols(path);
+             CREATE INDEX idx_symbols_name_kind ON symbols(name, kind);
+             CREATE INDEX idx_symbols_parent ON symbols(parent_symbol_id);",
+        )
+        .unwrap();
+        let sql = overload_group_sql(false);
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(["run", "app.rs", "function"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_symbols_name_kind")),
+            "{plan:?}"
         );
     }
 
