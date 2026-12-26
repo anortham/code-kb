@@ -561,7 +561,10 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   an owner's package: an import of the site's file with that name whose path ends in the owner's
   folder or package name, or, with no such import, that folder or package name itself. So a
   receiver of the owner, of an alias of it, or of a type that embeds it does not exclude a call,
-  and `bytes.Buffer` still excludes a project `Buffer`. A receiver declared
+  and `bytes.Buffer` still excludes a project `Buffer`. In every other language a qualified receiver
+  type (`app: flask.Flask`, C# `P.Sub`, C++ `p::Sub`) is read by its last name, so a subclass of the
+  owner does not exclude a call of an inherited method, unless an import binds the first name to a
+  module outside the project (`requests.Sub`). A receiver declared
   with a type that can hold a value of any type never excludes a site (the basis ``receiver `k`
   has type `any` `` is not given): TypeScript `any`, `unknown`, and `object` (a check narrows the
   variable before the call), Python `Any` and `object`, and C# `dynamic`. A Python `Any` counts
