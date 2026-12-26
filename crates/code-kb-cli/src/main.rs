@@ -168,7 +168,7 @@ pub struct SymbolArgs {
     /// Filter by symbol kind (e.g. function, struct, trait, class, interface, enum).
     #[arg(long)]
     pub kind: Option<String>,
-    /// Include test functions, test containers, and rows from test files.
+    /// Include rows from tests. Tests matching the exact symbol name can appear without this flag.
     #[arg(long, alias = "is-test")]
     pub include_tests: bool,
     /// Maximum number of results (0-200).

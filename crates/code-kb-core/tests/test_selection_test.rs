@@ -1032,6 +1032,41 @@ fn custom_allocation_requires_every_return_to_keep_the_allocated_instance() {
 }
 
 #[test]
+fn dispatch_entries_belong_only_to_the_referenced_value() {
+    for ext in ["js", "jsx", "ts", "tsx"] {
+        let path = format!("dispatch.{ext}");
+        let types = if matches!(ext, "ts" | "tsx") {
+            "interface active { hot: () => number }"
+        } else {
+            ""
+        };
+        let source = format!(
+            "{types}\nfunction format() {{ return 1; }}\n\
+             const hidden = {{ hot: format }};\n\
+             function shadow(hidden, key) {{ return hidden[key](); }}\n\
+             const active = {{ hot: format }};\n\
+             function route(key) {{ return active[key](); }}\n"
+        );
+        let (_temp, _ws, conn) = changed(&[(&path, &source)], &[]);
+        let mut statement = conn.prepare(
+            "SELECT name, kind FROM symbols WHERE json_type(metadata_json, '$.dispatch_entries') = 'object'"
+        ).unwrap();
+        let owners = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            owners,
+            [("active".to_owned(), "variable".to_owned())],
+            "{ext}"
+        );
+    }
+}
+
+#[test]
 fn static_dispatch_matches_one_literal_across_script_languages() {
     for ext in ["js", "jsx", "ts", "tsx"] {
         let path = format!("format.{ext}");

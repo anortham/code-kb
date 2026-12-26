@@ -235,10 +235,16 @@ impl<'a> IncludeSteps<'a> {
     }
 
     fn leaves_reach(&mut self, caller: &str, origin: &str) -> Result<bool, QueryError> {
-        let (Some(site), Some(target)) = (self.symbol(caller)?, self.symbol(origin)?) else {
+        let Some(target) = self.symbol(origin)? else {
             return Ok(false);
         };
-        if !is_c_family(&site.language) || !is_c_family(&target.language) {
+        if !is_c_family(&target.language) {
+            return Ok(false);
+        }
+        let Some(site) = self.symbol(caller)? else {
+            return Ok(false);
+        };
+        if !is_c_family(&site.language) {
             return Ok(false);
         }
         if self
@@ -688,6 +694,23 @@ impl<'a> Accounting<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_non_c_target_needs_no_caller_rows_for_include_checks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE symbols (symbol_id TEXT, path TEXT, language TEXT, kind TEXT,
+                name TEXT, parent_symbol_id TEXT);
+             INSERT INTO symbols VALUES ('target', 'app.rs', 'rust', 'function', 'run', NULL);",
+        )
+        .unwrap();
+        let mut steps = IncludeSteps::new(&conn, Path::new("."));
+        for caller in ["first", "second"] {
+            assert!(steps.keeps(caller, "target"));
+        }
+        assert_eq!(steps.symbols.len(), 1);
+        assert!(steps.symbols["target"].is_some());
+    }
 
     #[test]
     fn only_compiled_extensions_name_a_source_file() {
