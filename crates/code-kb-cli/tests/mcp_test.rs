@@ -740,7 +740,7 @@ fn test_mcp_blast_radius_stdio_handshake_and_tools() {
         lookup["inputSchema"]["properties"]["is_test"]["description"]
             .as_str()
             .unwrap()
-            .contains("Exact name matches")
+            .contains("Tests matching the exact symbol name")
     );
     let skeleton_description = tools
         .iter()

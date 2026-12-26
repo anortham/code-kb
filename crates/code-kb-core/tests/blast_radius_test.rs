@@ -1183,7 +1183,7 @@ fn a_method_that_no_indexed_code_calls_is_an_open_end_of_the_walk() {
         "{text}"
     );
     assert!(
-        text.contains("The walk stopped at these symbols")
+        text.contains("The caller walk found no further links for these symbols")
             && text.contains("Tests may be missing. Run the full test suite.")
             && !text.contains("No indexed code calls these symbols"),
         "{text}"

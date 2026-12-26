@@ -1377,7 +1377,7 @@ fn context_conventions_section(slice: &ContextSlice) -> String {
     out
 }
 
-const OPEN_ENDS_INTRO: &str = "The walk stopped at these symbols. Other callers may appear in find_references or only at runtime. Tests may be missing. Run the full test suite.\n";
+const OPEN_ENDS_INTRO: &str = "The caller walk found no further links for these symbols. Other callers may appear in find_references or only at runtime. Tests may be missing. Run the full test suite.\n";
 
 /// The first three open ends of the depth-2 walk, as `blast_radius` lists them.
 fn context_open_ends(slice: &ContextSlice) -> String {

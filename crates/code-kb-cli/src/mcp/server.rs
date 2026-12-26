@@ -436,7 +436,7 @@ impl McpServer {
                         },
                         "is_test": {
                             "type": "boolean",
-                            "description": "Include rows from tests (default: false). Exact name matches can appear even when false."
+                            "description": "Include rows from tests (default: false). Tests matching the exact symbol name can appear even when false."
                         },
                         "limit": {
                             "type": "integer",
