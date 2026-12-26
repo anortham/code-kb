@@ -1012,6 +1012,24 @@ impl NameRow {
     }
 }
 
+/// The first and the last name of a qualified type (`pkg.Sub`, `p::Sub`, `P\Sub`), without its
+/// type arguments; `None` for a type with one name or any other form.
+fn qualified_type_names(type_name: &str) -> Option<(&str, &str)> {
+    let bare = type_name.split(['<', '[']).next()?.trim();
+    let names: Vec<&str> = bare
+        .trim_start_matches(['\\', ':'])
+        .split("::")
+        .flat_map(|part| part.split(['.', '\\']))
+        .collect();
+    let [head, .., name] = names.as_slice() else {
+        return None;
+    };
+    names
+        .iter()
+        .all(|name| is_plain_identifier(name))
+        .then_some((*head, *name))
+}
+
 /// Whether `receiver` makes a call reach an ancestor of the caller's class, never the class
 /// itself: `super`, `base`, and the Kotlin form that names the ancestor (`super<Greeter>`).
 fn is_super_receiver(receiver: &str) -> bool {
@@ -5266,6 +5284,16 @@ impl<'a> Accounting<'a> {
         let Some(head) = head.filter(|head| !SELF_RECEIVERS.contains(head)) else {
             return Ok(None);
         };
+        let through_attribute = row.chain.as_ref().is_some_and(|chain| chain.len() > 1);
+        self.python_outside_import(row, head, through_attribute)
+    }
+
+    fn python_outside_import(
+        &mut self,
+        row: &NameRow,
+        head: &str,
+        through_attribute: bool,
+    ) -> Result<Option<(String, String)>, QueryError> {
         let imports = self.with_statement(PYTHON_VISIBLE_IMPORTS_SQL, |stmt| {
             stmt.query_map(params![row.path, head, row.line as i64], |r| {
                 Ok((
@@ -5285,8 +5313,7 @@ impl<'a> Accounting<'a> {
             if !self.python_source_is_external(source)? {
                 return Ok(None);
             }
-            let is_module_value =
-                *imports_item || row.chain.as_ref().is_some_and(|chain| chain.len() > 1);
+            let is_module_value = *imports_item || through_attribute;
             if is_module_value && self.python_file_quotes_module(&row.path, source)? {
                 return Ok(None);
             }
@@ -5331,6 +5358,19 @@ impl<'a> Accounting<'a> {
         let Some(qualifier) = imported_head.or_else(|| row.qualifier()) else {
             return Ok(None);
         };
+        self.outside_import(row, qualifier)
+    }
+
+    /// The import that binds `qualifier` in the file of the row to a module outside the index.
+    fn outside_import(
+        &mut self,
+        row: &NameRow,
+        qualifier: &str,
+    ) -> Result<Option<(String, String)>, QueryError> {
+        if row.language == "python" {
+            return self.python_outside_import(row, qualifier, true);
+        }
+        let javascript = language_family(&row.language) == "js";
         if SELF_RECEIVERS.contains(&qualifier) || qualifier == "crate" {
             return Ok(None);
         }
@@ -5574,18 +5614,25 @@ impl<'a> Accounting<'a> {
 
     /// True when a call through a receiver of type `type_name` may reach the target group. A Go
     /// type is read without its pointer and type parameters, through its project aliases, and with
-    /// a package name only when that name can name the package of an owner.
+    /// a package name only when that name can name the package of an owner. A qualified type of
+    /// another language (`pkg.Sub`) is read by its last name, unless an import binds the first
+    /// name to a module outside the project.
     fn receiver_type_related(
-        &self,
+        &mut self,
         row: &NameRow,
         type_name: &str,
         group: &[Symbol],
     ) -> Result<bool, QueryError> {
         if row.language == "go" {
-            self.go_type_related(&row.path, type_name, group, 0)
-        } else {
-            self.owner_related(type_name, group)
+            return self.go_type_related(&row.path, type_name, group, 0);
         }
+        if self.owner_related(type_name, group)? {
+            return Ok(true);
+        }
+        let Some((head, name)) = qualified_type_names(type_name) else {
+            return Ok(false);
+        };
+        Ok(self.owner_related(name, group)? && self.outside_import(row, head)?.is_none())
     }
 
     fn go_type_related(

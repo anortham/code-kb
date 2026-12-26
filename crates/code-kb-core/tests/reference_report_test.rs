@@ -517,6 +517,198 @@ fn a_receiver_typed_to_an_unrelated_class_is_excluded_by_its_type() {
 }
 
 #[test]
+fn a_receiver_typed_by_a_qualified_subclass_never_excludes_an_inherited_method() {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cases: &[Case] = &[
+        (
+            "Base.ping",
+            &[
+                ("pkg/__init__.py", "from .core import Sub as Sub\n"),
+                (
+                    "pkg/core.py",
+                    "class Base:\n    def ping(self):\n        return 1\n\n\nclass Sub(Base):\n    pass\n",
+                ),
+                (
+                    "site.py",
+                    "import pkg\n\n\ndef use(x: pkg.Sub):\n    return x.ping()\n",
+                ),
+            ],
+            "site.py",
+            "x.ping()",
+        ),
+        (
+            "Base.ping",
+            &[
+                (
+                    "core.ts",
+                    "export class Base { ping() { return 1; } }\nexport class Sub extends Base {}\n",
+                ),
+                (
+                    "site.ts",
+                    "import * as core from \"./core\";\nexport function use(x: core.Sub) { return x.ping(); }\n",
+                ),
+            ],
+            "site.ts",
+            "x.ping()",
+        ),
+        (
+            "Base.ping",
+            &[
+                (
+                    "p/Base.java",
+                    "package p;\npublic class Base { public int ping() { return 1; } }\n",
+                ),
+                (
+                    "p/Sub.java",
+                    "package p;\npublic class Sub extends Base {}\n",
+                ),
+                (
+                    "q/Use.java",
+                    "package q;\nclass Use { int use(p.Sub x) { return x.ping(); } }\n",
+                ),
+            ],
+            "q/Use.java",
+            "x.ping()",
+        ),
+        (
+            "Base.Ping",
+            &[
+                (
+                    "Core.cs",
+                    "namespace P { public class Base { public int Ping() { return 1; } } public class Sub : Base {} }\n",
+                ),
+                (
+                    "Use.cs",
+                    "namespace Q { class Use { int Go(P.Sub x) { return x.Ping(); } } }\n",
+                ),
+            ],
+            "Use.cs",
+            "x.Ping()",
+        ),
+        (
+            "Base.ping",
+            &[
+                (
+                    "p/Core.kt",
+                    "package p\nopen class Base { fun ping() = 1 }\nclass Sub : Base()\n",
+                ),
+                ("q/Use.kt", "package q\nfun use(x: p.Sub) = x.ping()\n"),
+            ],
+            "q/Use.kt",
+            "x.ping()",
+        ),
+        (
+            "Base.ping",
+            &[
+                (
+                    "core.hpp",
+                    "namespace p { class Base { public: int ping() { return 1; } }; class Sub : public Base {}; }\n",
+                ),
+                (
+                    "use.cpp",
+                    "#include \"core.hpp\"\nint use(p::Sub x) { return x.ping(); }\n",
+                ),
+            ],
+            "use.cpp",
+            "x.ping()",
+        ),
+        (
+            "Base.ping",
+            &[
+                (
+                    "core.php",
+                    "<?php\nnamespace P;\nclass Base { function ping() { return 1; } }\nclass Sub extends Base {}\n",
+                ),
+                (
+                    "use.php",
+                    "<?php\nfunction go(\\P\\Sub $x) { return $x->ping(); }\n",
+                ),
+            ],
+            "use.php",
+            "$x->ping()",
+        ),
+        (
+            "Base.Ping",
+            &[
+                (
+                    "Core.vb",
+                    "Namespace P\nPublic Class Base\nPublic Function Ping() As Integer\nReturn 1\nEnd Function\nEnd Class\nPublic Class SubC\nInherits Base\nEnd Class\nEnd Namespace\n",
+                ),
+                (
+                    "Use.vb",
+                    "Class Use\nFunction Go(x As P.SubC) As Integer\nReturn x.Ping()\nEnd Function\nEnd Class\n",
+                ),
+            ],
+            "Use.vb",
+            "x.Ping()",
+        ),
+    ];
+    for (symbol, files, path, call) in cases {
+        let repo = scanned_repo(files);
+        let report = report(&repo, symbol, None);
+        assert_site(
+            &report,
+            path,
+            line_of(&repo, path, call),
+            SiteLabel::Likely,
+            "name only",
+        );
+    }
+}
+
+#[test]
+fn a_qualified_receiver_type_still_excludes_an_unrelated_or_outside_class() {
+    let repo = scanned_repo(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/core.py",
+            "class Base:\n    def ping(self):\n        return 1\n\n\nclass Sub(Base):\n    pass\n\n\nclass Other:\n    pass\n",
+        ),
+        (
+            "site.py",
+            "import requests\nfrom pkg import core\n\n\ndef outside(x: requests.Sub):\n    return x.ping(1)\n\n\ndef unrelated(x: core.Other):\n    return x.ping(2)\n",
+        ),
+        (
+            "core.ts",
+            "export class Base { pong() { return 1; } }\nexport class Sub extends Base {}\n",
+        ),
+        (
+            "site.ts",
+            "import * as lib from \"outside-lib\";\nexport function use(x: lib.Sub) { return x.pong(); }\n",
+        ),
+    ]);
+    for (symbol, path, call, basis) in [
+        (
+            "Base.ping",
+            "site.py",
+            "x.ping(1)",
+            "receiver `x` has type `requests.Sub`",
+        ),
+        (
+            "Base.ping",
+            "site.py",
+            "x.ping(2)",
+            "receiver `x` has type `core.Other`",
+        ),
+        (
+            "Base.pong",
+            "site.ts",
+            "x.pong()",
+            "receiver `x` has type `lib.Sub`",
+        ),
+    ] {
+        let report = report(&repo, symbol, None);
+        assert_site(
+            &report,
+            path,
+            line_of(&repo, path, call),
+            SiteLabel::Excluded,
+            basis,
+        );
+    }
+}
+
+#[test]
 fn a_capitalized_receiver_that_no_definition_names_is_excluded_as_a_library_type() {
     let repo = scanned_repo(JS);
     let report = report(&repo, "max", None);
