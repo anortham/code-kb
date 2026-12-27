@@ -38,6 +38,11 @@ const INLINE_MODULES_SQL: &str = "SELECT name FROM symbols
      WHERE path = ?1 AND kind = 'namespace' AND start_line <= ?2 AND end_line > ?2
      ORDER BY start_line";
 
+const FUNCTION_SPAN_SQL: &str = "SELECT start_line, end_line FROM symbols
+     WHERE path = ?1 AND kind IN ('function', 'method', 'constructor')
+       AND start_line <= ?2 AND end_line >= ?2
+     ORDER BY start_line DESC LIMIT 1";
+
 const USE_ROWS_SQL: &str = "SELECT s.name, COALESCE(s.signature, ''), s.start_line,
             p.target_terminal_name, COALESCE(p.target_namespace_json, '[]')
      FROM symbols s
@@ -77,14 +82,23 @@ struct Module {
     children: String,
 }
 
-/// A `use` row: the name it binds, the path it imports, and the inline modules around it.
+/// Where a path is written: the line, and the inline modules around it.
+#[derive(Debug, Clone)]
+struct Place {
+    line: usize,
+    inline: Vec<String>,
+}
+
+/// A `use` row: the name it binds, the path it imports, its place, and the lines of the function
+/// that holds it. Only code of that function sees a `use` inside it.
 #[derive(Debug, Clone)]
 struct UseRow {
     binds: String,
     source: Vec<String>,
     item: String,
     glob: bool,
-    inline: Vec<String>,
+    place: Place,
+    function: Option<(usize, usize)>,
 }
 
 /// The modules that a `#[path = "…"]` attribute mounts on a file of another name or folder.
@@ -378,8 +392,11 @@ impl Accounting<'_> {
         if let Some(known) = self.modules.meanings.get(&key) {
             return Ok(known.clone());
         }
-        let inline = self.inline_modules_at(site, line)?;
-        let meaning = match self.walk(site, &inline, modules, MAX_HOPS)? {
+        let place = Place {
+            line,
+            inline: self.inline_modules_at(site, line)?,
+        };
+        let meaning = match self.walk(site, &place, modules, MAX_HOPS)? {
             Walk::To(module) => self.item_of(&module, name, MAX_HOPS)?,
             Walk::Stuck(module, rest) => self.only_item_below(&module, &rest, name)?,
             Walk::Nowhere => Meaning::Unknown,
@@ -430,26 +447,26 @@ impl Accounting<'_> {
     fn follow(
         &mut self,
         site: &str,
-        inline: &[String],
+        place: &Place,
         path: &[String],
         hops: usize,
     ) -> Result<Option<Module>, QueryError> {
-        Ok(match self.walk(site, inline, path, hops)? {
+        Ok(match self.walk(site, place, path, hops)? {
             Walk::To(module) => Some(module),
             Walk::Stuck(..) | Walk::Nowhere => None,
         })
     }
 
-    /// Follows `path`, written in the file `site` inside the `inline` modules.
+    /// Follows `path`, written at `place` in the file `site`.
     fn walk(
         &mut self,
         site: &str,
-        inline: &[String],
+        place: &Place,
         path: &[String],
         hops: usize,
     ) -> Result<Walk, QueryError> {
         let Some((head, mut rest)) = path.split_first() else {
-            if !inline.is_empty() {
+            if !place.inline.is_empty() {
                 return Ok(Walk::Nowhere);
             }
             return Ok(Walk::To(self.module_of(site)?));
@@ -461,7 +478,7 @@ impl Accounting<'_> {
                 None => return Ok(Walk::Nowhere),
             },
             "self" | "super" => {
-                let mut depth = inline.len();
+                let mut depth = place.inline.len();
                 let mut module = self.module_of(site)?;
                 rest = if head == "self" { rest } else { path };
                 while rest.first().is_some_and(|segment| segment == "super") {
@@ -480,7 +497,7 @@ impl Accounting<'_> {
                 }
                 module
             }
-            name => match self.module_in_scope(site, inline, name, hops)? {
+            name => match self.module_in_scope(site, place, name, hops)? {
                 Some(module) => module,
                 None => return Ok(Walk::Nowhere),
             },
@@ -500,26 +517,46 @@ impl Accounting<'_> {
     fn module_in_scope(
         &mut self,
         site: &str,
-        inline: &[String],
+        place: &Place,
         name: &str,
         hops: usize,
     ) -> Result<Option<Module>, QueryError> {
         if hops == 0 {
             return Ok(None);
         }
-        let uses = self.use_rows(site)?;
+        let uses: Vec<UseRow> = self
+            .use_rows(site)?
+            .iter()
+            .filter(|row| row.is_seen_from(place.line))
+            .cloned()
+            .collect();
         let binding: Vec<&UseRow> = uses
             .iter()
             .filter(|row| row.imports(name) && !row.starts_at(name))
             .collect();
+        let innermost = binding
+            .iter()
+            .filter_map(|row| row.function)
+            .max_by_key(|(start, _)| *start);
+        if innermost.is_some() {
+            let local: Vec<&UseRow> = binding
+                .iter()
+                .copied()
+                .filter(|row| row.function == innermost)
+                .collect();
+            return self.agreed_module(site, &local, hops);
+        }
         let here: Vec<&UseRow> = binding
             .iter()
             .copied()
-            .filter(|row| row.inline == inline)
+            .filter(|row| row.place.inline == place.inline)
             .collect();
         let own = self.module_of(site)?;
-        let child = self.child_module(&own, name)?;
+        let mut child = self.child_module(&own, name)?;
         if !here.is_empty() {
+            if !self.declares_module(site, name)? {
+                child = None;
+            }
             return Ok(match (self.agreed_module(site, &here, hops)?, child) {
                 (Some(imported), Some(own)) => (imported == own).then_some(own),
                 (imported, own) => imported.or(own),
@@ -546,7 +583,7 @@ impl Accounting<'_> {
     ) -> Result<Option<Module>, QueryError> {
         let mut agreed: Option<Module> = None;
         for row in rows {
-            let Some(module) = self.follow(site, &row.inline, &row.full_path(), hops - 1)? else {
+            let Some(module) = self.follow(site, &row.place, &row.full_path(), hops - 1)? else {
                 return Ok(None);
             };
             if agreed.as_ref().is_some_and(|known| *known != module) {
@@ -566,7 +603,7 @@ impl Accounting<'_> {
     ) -> Result<Option<Module>, QueryError> {
         let mut found: Option<Module> = None;
         for row in uses.iter().filter(|row| row.glob) {
-            let Some(source) = self.follow(site, &row.inline, &row.full_path(), hops - 1)? else {
+            let Some(source) = self.follow(site, &row.place, &row.full_path(), hops - 1)? else {
                 continue;
             };
             if source.files.iter().any(|file| file == site) {
@@ -600,14 +637,14 @@ impl Accounting<'_> {
             let uses = self.use_rows(file)?;
             let binding: Vec<&UseRow> = uses
                 .iter()
-                .filter(|row| row.inline.is_empty() && row.imports(name) && !row.starts_at(name))
+                .filter(|row| row.is_module_item() && row.imports(name) && !row.starts_at(name))
                 .collect();
             if !binding.is_empty() {
                 return self.agreed_module(file, &binding, hops);
             }
             let outer: Vec<UseRow> = uses
                 .iter()
-                .filter(|row| row.inline.is_empty())
+                .filter(|row| row.is_module_item())
                 .cloned()
                 .collect();
             if let Some(found) = self.starred_module(file, &outer, name, hops)? {
@@ -622,7 +659,7 @@ impl Accounting<'_> {
             if self
                 .use_rows(file)?
                 .iter()
-                .any(|row| row.inline.is_empty() && row.imports(name))
+                .any(|row| row.is_module_item() && row.imports(name))
             {
                 return Ok(true);
             }
@@ -650,12 +687,12 @@ impl Accounting<'_> {
             let uses = self.use_rows(file)?;
             for row in uses
                 .iter()
-                .filter(|row| row.inline.is_empty() && row.imports(name))
+                .filter(|row| row.is_module_item() && row.imports(name))
             {
                 if hops == 0 {
                     return Ok(Meaning::Unknown);
                 }
-                let Some(source) = self.follow(file, &row.inline, &row.source, hops - 1)? else {
+                let Some(source) = self.follow(file, &row.place, &row.source, hops - 1)? else {
                     return Ok(Meaning::Unknown);
                 };
                 match self.item_of(&source, &row.item, hops - 1)? {
@@ -683,8 +720,8 @@ impl Accounting<'_> {
                 found.push(file.clone());
             }
             let uses = self.use_rows(file)?;
-            for row in uses.iter().filter(|row| row.inline.is_empty() && row.glob) {
-                let Some(source) = self.follow(file, &row.inline, &row.full_path(), hops - 1)?
+            for row in uses.iter().filter(|row| row.is_module_item() && row.glob) {
+                let Some(source) = self.follow(file, &row.place, &row.full_path(), hops - 1)?
                 else {
                     continue;
                 };
@@ -773,9 +810,7 @@ impl Accounting<'_> {
                 if !mounts
                     .files
                     .contains_key(&(declaring.clone(), name.clone()))
-                    && self.with_statement(DECLARES_MODULE_SQL, |stmt| {
-                        stmt.exists(params![name, declaring])
-                    })?
+                    && self.declares_module(&declaring, &name)?
                 {
                     parents.push(declaring);
                 }
@@ -798,7 +833,9 @@ impl Accounting<'_> {
         }
         let children = join(&module.children, name.strip_prefix("r#").unwrap_or(name));
         for file in [format!("{children}.rs"), format!("{children}/mod.rs")] {
-            if self.has_file(&file)? {
+            if self.has_file(&file)?
+                && (!is_own_crate(&file) || self.any_declares_module(&module.files, name)?)
+            {
                 return Ok(Some(Module {
                     files: vec![file],
                     children,
@@ -816,6 +853,19 @@ impl Accounting<'_> {
             }
         }
         Ok(None)
+    }
+
+    fn declares_module(&self, file: &str, name: &str) -> Result<bool, QueryError> {
+        self.with_statement(DECLARES_MODULE_SQL, |stmt| stmt.exists(params![name, file]))
+    }
+
+    fn any_declares_module(&self, files: &[String], name: &str) -> Result<bool, QueryError> {
+        for file in files {
+            if self.declares_module(file, name)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn parent_module(&mut self, module: &Module) -> Result<Option<Module>, QueryError> {
@@ -978,6 +1028,18 @@ impl Accounting<'_> {
         })
     }
 
+    fn function_span(&self, path: &str, line: usize) -> Result<Option<(usize, usize)>, QueryError> {
+        self.with_statement(FUNCTION_SPAN_SQL, |stmt| {
+            stmt.query_row(params![path, line as i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as usize,
+                    row.get::<_, i64>(1)? as usize,
+                ))
+            })
+            .optional()
+        })
+    }
+
     fn use_rows(&mut self, path: &str) -> Result<Rc<Vec<UseRow>>, QueryError> {
         if let Some(known) = self.modules.uses.get(path) {
             return Ok(Rc::clone(known));
@@ -999,7 +1061,11 @@ impl Accounting<'_> {
             let source: Vec<String> = serde_json::from_str(&namespace).unwrap_or_default();
             rows.push(UseRow {
                 glob: is_glob(&binds, &item, &source, &signature),
-                inline: self.inline_modules_at(path, line)?,
+                place: Place {
+                    line,
+                    inline: self.inline_modules_at(path, line)?,
+                },
+                function: self.function_span(path, line)?,
                 binds,
                 source,
                 item,
@@ -1014,6 +1080,15 @@ impl Accounting<'_> {
 impl UseRow {
     fn imports(&self, name: &str) -> bool {
         !self.glob && self.binds == name
+    }
+
+    fn is_module_item(&self) -> bool {
+        self.function.is_none() && self.place.inline.is_empty()
+    }
+
+    fn is_seen_from(&self, line: usize) -> bool {
+        self.function
+            .is_none_or(|(start, end)| (start..=end).contains(&line))
     }
 
     /// Whether the path starts at a module of that name (`use sleep::sleep;`), so the row itself

@@ -384,6 +384,8 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   modules, child files, `#[path]` attributes, glob imports, and the crates of the project. A path
   that leads to the target's file, or to a re-export of it, is proven (`qualified path`); one that
   leads to another file is excluded: ``relationships::extract` is in `src/css/relationships.rs` ``.
+  A `use` inside a function binds only there, and a file in `tests/` is a crate of its own, no child
+  module of the file beside it, unless a `mod` row declares it.
   A sibling module with the same name is no proof. When the module does not show the name (a macro
   can hold the `pub use`), the only definition below the module is proven and rules out no other;
   with none or several the path decides nothing. A method with no owner is no item of a module, and
