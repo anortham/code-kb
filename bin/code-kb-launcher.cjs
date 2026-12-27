@@ -336,12 +336,23 @@ function localReleaseBuild(pluginRoot, binaryName) {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
+// Codex and Antigravity start the server inside the plugin folder. An index written there changes
+// the plugin contents, and Codex then blocks the plugin's hooks. The server refuses a filesystem
+// root as a project, so it starts with no index and prepares the project of the first tool call.
+function withProjectStartRoot(args, { cwd, pluginRoot }) {
+  const namesRoot = args.some((arg) => arg === '--root' || arg.startsWith('--root='));
+  if (!args.includes('serve') || namesRoot || fs.realpathSync.native(cwd) !== fs.realpathSync.native(pluginRoot)) {
+    return args;
+  }
+  return [...args, '--root', path.parse(fs.realpathSync.native(pluginRoot)).root];
+}
+
 async function main() {
-  const args = process.argv.slice(2);
+  const pluginRoot = path.resolve(__dirname, '..');
+  const args = withProjectStartRoot(process.argv.slice(2), { cwd: process.cwd(), pluginRoot });
   if (process.env.CODE_KB_BIN) {
     return runBinary(process.env.CODE_KB_BIN, args);
   }
-  const pluginRoot = path.resolve(__dirname, '..');
   const platformInfo = detectPlatform();
   const preferred = overrideBinary(platformInfo.binaryName) || localReleaseBuild(pluginRoot, platformInfo.binaryName);
   if (preferred) {
@@ -374,6 +385,7 @@ module.exports = {
   releaseArchiveName,
   runBinary,
   validateArchiveEntryNames,
+  withProjectStartRoot,
 };
 
 if (require.main === module) {

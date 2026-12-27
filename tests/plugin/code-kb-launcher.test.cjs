@@ -248,3 +248,39 @@ test('newestCachedBinary picks the highest other cached version that has a binar
   assert.equal(launcher.newestCachedBinary({ version: '2.10.0', platformInfo, cacheRoot }), binaryFor('2.9.1'));
   assert.equal(launcher.newestCachedBinary({ version: '2.2.1', platformInfo, cacheRoot: tempDir('code-kb-empty-') }), null);
 });
+
+function argumentsReceivedFrom(cwd, args) {
+  const directory = tempDir('code-kb-args-');
+  const binary = path.join(directory, 'code-kb');
+  fs.writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const result = childProcess.spawnSync(process.execPath, [launcherPath, ...args], {
+    cwd,
+    env: { ...process.env, CODE_KB_BIN: binary },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trimEnd().split('\n');
+}
+
+test('a server started in the plugin folder does not index the plugin folder', { skip: process.platform === 'win32' }, () => {
+  const pluginRoot = path.resolve(path.dirname(launcherPath), '..');
+  assert.deepEqual(argumentsReceivedFrom(pluginRoot, ['serve']), ['serve', '--root', path.parse(pluginRoot).root]);
+});
+
+test('a server started in a project keeps that project as its start folder', { skip: process.platform === 'win32' }, () => {
+  assert.deepEqual(argumentsReceivedFrom(tempDir('code-kb-project-'), ['serve']), ['serve']);
+});
+
+test('an explicit root or another command in the plugin folder is passed through unchanged', { skip: process.platform === 'win32' }, () => {
+  const pluginRoot = path.resolve(path.dirname(launcherPath), '..');
+  for (const args of [['serve', '--root', '/work/app'], ['serve', '--root=/work/app'], ['--root', '/work/app', 'serve'], ['hook', 'PreInvocation']]) {
+    assert.deepEqual(argumentsReceivedFrom(pluginRoot, args), args);
+  }
+});
+
+test('the plugin folder is recognised through a symlink', { skip: process.platform === 'win32' }, () => {
+  const pluginRoot = path.resolve(path.dirname(launcherPath), '..');
+  const link = path.join(tempDir('code-kb-link-'), 'plugin');
+  fs.symlinkSync(pluginRoot, link);
+  assert.deepEqual(launcher.withProjectStartRoot(['serve'], { cwd: link, pluginRoot }), ['serve', '--root', path.parse(pluginRoot).root]);
+});
