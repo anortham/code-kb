@@ -115,6 +115,9 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
 - **Startup pre-warm:** `code-kb serve --root <path>`, or the process directory when
   `--root` is absent, is the startup pre-warm root. The server prepares that project's
   index at start. `--root` is optional for every client, including GUI apps.
+  Codex and Antigravity start the server in the plugin folder, so the launcher passes the
+  filesystem root there, which the server refuses to index: an index in the plugin folder
+  changes the plugin contents, and Codex then blocks the plugin's hooks.
   `--db <file>` pins the index file of the launch root only.
 - **Automatic index creation:** A root with no `.code-kb/artifact.db` gets an index at
   startup or on the first call for it (`create_index`: a git worktree copies and
