@@ -755,3 +755,150 @@ fn a_path_that_ends_in_a_type_never_reaches_a_free_function() {
         [SiteLabel::Proven, SiteLabel::Excluded]
     );
 }
+
+const ALIASED_IN_TWO_SCOPES: &[(&str, &str)] = &[
+    CARGO,
+    ("src/lib.rs", "mod walk;\nmod slow;\nmod fast;\n"),
+    ("src/slow.rs", "pub fn text() -> u32 {\n    1\n}\n"),
+    ("src/fast.rs", "pub fn text() -> u32 {\n    2\n}\n"),
+    (
+        "src/walk.rs",
+        "use crate::slow as pace;\n\nmod group {\n    use super::*;\n\n    pub fn by_file() -> u32 {\n        pace::text()\n    }\n\n    pub fn by_function() -> u32 {\n        use crate::fast as pace;\n        pace::text()\n    }\n}\n",
+    ),
+];
+
+fn labels_by_caller(repo: &Repo, name: &str, target: &str) -> Vec<(String, SiteLabel)> {
+    let mut labels: Vec<_> = report(repo, name, target)
+        .sites
+        .iter()
+        .map(|site| (site.site.from_symbol_name.clone(), site.label))
+        .collect();
+    labels.sort_by(|left, right| left.0.cmp(&right.0));
+    labels
+}
+
+#[test]
+fn a_use_inside_a_function_binds_only_in_that_function() {
+    let repo = scanned_repo(ALIASED_IN_TWO_SCOPES);
+    let (proven, excluded) = (SiteLabel::Proven, SiteLabel::Excluded);
+
+    for (target, by_file, by_function) in [
+        ("src/slow.rs", proven, excluded),
+        ("src/fast.rs", excluded, proven),
+    ] {
+        assert_eq!(
+            labels_by_caller(&repo, "text", target),
+            [
+                ("by_file".to_string(), by_file),
+                ("by_function".to_string(), by_function)
+            ],
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn blast_radius_reads_a_use_inside_a_function_only_in_that_function() {
+    let repo = scanned_repo(ALIASED_IN_TWO_SCOPES);
+    let conn = open_read_only(&repo.db).unwrap();
+
+    for (target, caller) in [("src/slow.rs", "by_file"), ("src/fast.rs", "by_function")] {
+        let result = blast_radius_op(
+            &Workspace::new(repo.root.clone()),
+            &conn,
+            Some("text"),
+            Some(target),
+            1,
+            20,
+        )
+        .unwrap();
+        let names: Vec<_> = result
+            .impacted_symbols
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+
+        assert_eq!(names, [caller], "{target}");
+    }
+}
+
+#[test]
+fn a_use_inside_a_function_is_no_reexport_of_the_module() {
+    let text = "pub fn text() -> u32 {\n    1\n}\n";
+    let repo = scanned_repo(&[
+        CARGO,
+        (
+            "src/lib.rs",
+            "mod api;\nmod inner;\n\npub fn a() -> u32 {\n    api::text()\n}\n",
+        ),
+        ("src/inner.rs", text),
+        (
+            "src/api.rs",
+            "pub fn b() -> u32 {\n    use crate::inner::text;\n    text()\n}\n\ncfg_rt! {\n    pub use outside::text;\n}\n",
+        ),
+    ]);
+
+    assert_ne!(
+        site(&report(&repo, "text", "src/inner.rs"), "src/lib.rs").label,
+        SiteLabel::Proven
+    );
+}
+
+#[test]
+fn a_test_file_named_like_an_imported_module_is_not_that_module() {
+    let repo = scanned_repo(&[
+        CARGO,
+        ("src/lib.rs", "pub mod fs;\n"),
+        (
+            "src/fs/mod.rs",
+            "mod create_dir;\npub use self::create_dir::create_dir;\n",
+        ),
+        (
+            "src/fs/create_dir.rs",
+            "pub fn create_dir() -> u32 {\n    1\n}\n",
+        ),
+        (
+            "tests/fs.rs",
+            "pub fn create_dir() -> u32 {\n    2\n}\n\n#[test]\nfn b() {\n    create_dir();\n}\n",
+        ),
+        (
+            "tests/fs_dir.rs",
+            "use app::fs;\n\n#[test]\nfn a() {\n    fs::create_dir();\n}\n",
+        ),
+    ]);
+
+    assert_eq!(
+        labels(
+            &repo,
+            "create_dir",
+            &["src/fs/create_dir.rs", "tests/fs.rs"],
+            "tests/fs_dir.rs"
+        ),
+        [SiteLabel::Proven, SiteLabel::Excluded]
+    );
+}
+
+#[test]
+fn an_imported_module_wins_over_an_undeclared_file_of_that_name() {
+    let text = "pub fn text() -> u32 {\n    1\n}\n";
+    let repo = scanned_repo(&[
+        CARGO,
+        ("src/lib.rs", "mod c;\nmod helpers;\n"),
+        ("src/helpers.rs", text),
+        (
+            "src/c/mod.rs",
+            "use crate::helpers;\n\npub fn a() -> u32 {\n    helpers::text()\n}\n",
+        ),
+        ("src/c/helpers.rs", text),
+    ]);
+
+    assert_eq!(
+        labels(
+            &repo,
+            "text",
+            &["src/helpers.rs", "src/c/helpers.rs"],
+            "src/c/mod.rs"
+        ),
+        [SiteLabel::Proven, SiteLabel::Excluded]
+    );
+}
