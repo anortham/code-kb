@@ -1548,7 +1548,7 @@ fn discover_blast_radius(
             include_low_signal,
             None,
         )?;
-        return Ok(with_coverage_gap(conn, res, &[language]));
+        return finish_impact(conn, res, &[language]);
     }
     let _snapshot = crate::db::read_snapshot(conn).map_err(QueryError::from)?;
     let symbol = selector.as_ref().and_then(|selector| match selector {
@@ -1574,7 +1574,7 @@ fn discover_blast_radius(
         (None, Some(f)) => {
             let res = file_blast_radius(workspace, conn, &f, depth, limit, include_low_signal)?;
             let languages = queries::languages_under(conn, &[f.as_str()])?;
-            return Ok(with_coverage_gap(conn, res, &languages));
+            return finish_impact(conn, res, &languages);
         }
         (None, None) => {
             let mut changes = edit_check::uncommitted_changes(&workspace.root)?;
@@ -1612,7 +1612,7 @@ fn discover_blast_radius(
         include_low_signal,
         None,
     )?;
-    Ok(with_coverage_gap(conn, res, &languages))
+    finish_impact(conn, res, &languages)
 }
 
 pub(crate) fn diff_impact(
@@ -1645,18 +1645,20 @@ pub(crate) fn diff_impact(
         include_low_signal,
         evidence,
     )?;
-    Ok(with_coverage_gap(conn, res, &languages))
+    finish_impact(conn, res, &languages)
 }
 
-/// Records the target languages that hold no reference sites, so the answer says so.
-fn with_coverage_gap(
+/// Names the class of each test method, and records the target languages that hold no reference
+/// sites, so the answer says so.
+fn finish_impact(
     conn: &Connection,
     mut res: BlastRadiusResult,
     languages: &[String],
-) -> BlastRadiusResult {
+) -> Result<BlastRadiusResult, OpError> {
+    queries::qualify_test_methods(conn, &mut res.likely_tests)?;
     let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
     res.coverage_gap = queries::coverage_gap(conn, &languages);
-    res
+    Ok(res)
 }
 
 /// How long the callers reports of a file target's symbols may run, from the start of the
@@ -1799,7 +1801,7 @@ fn file_blast_radius_within(
                     tests.push((
                         1,
                         TestTarget {
-                            reason: format!("calls `{name}` (find_references)"),
+                            reason: format!("uses `{name}` (find_references)"),
                             name: test.name,
                             path: test.path,
                             line: test.line,
@@ -1904,9 +1906,9 @@ fn member_display_name(conn: &Connection, symbol: &Symbol) -> Result<String, OpE
 fn report_test(test: CallingTest) -> TestTarget {
     TestTarget {
         reason: if test.name_only {
-            "calls it by name only (find_references)"
+            "uses it by name only (find_references)"
         } else {
-            "calls it (find_references)"
+            "uses it (find_references)"
         }
         .to_string(),
         name: test.name,

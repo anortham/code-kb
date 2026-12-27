@@ -667,7 +667,7 @@ fn a_go_method_whose_receiver_type_is_declared_twice_lists_the_test_that_calls_i
         [(
             "TestSetHelpCommand",
             "command_test.go",
-            "calls it by name only (find_references)"
+            "uses it by name only (find_references)"
         )],
         "{}",
         format_blast_radius(&result)
@@ -1411,7 +1411,7 @@ fn a_test_that_only_the_callers_report_ties_to_the_target_joins_the_tests_the_wa
         reasons(&result),
         [
             ("test_built", "direct caller"),
-            ("test_passed", "calls it by name only (find_references)"),
+            ("test_passed", "uses it by name only (find_references)"),
         ],
         "{}",
         format_blast_radius(&result)
@@ -1437,7 +1437,7 @@ fn a_test_that_calls_an_untyped_receiver_joins_a_walk_with_a_caller_and_a_test()
         reasons(&result),
         [
             ("test_built", "direct caller"),
-            ("test_passed", "calls it by name only (find_references)"),
+            ("test_passed", "uses it by name only (find_references)"),
         ],
         "{}",
         format_blast_radius(&result)
@@ -1634,10 +1634,57 @@ fn a_diff_lists_the_tests_that_only_the_callers_report_of_a_changed_function_fin
     let text = format_blast_radius(&result);
     assert_eq!(
         reasons(&result),
-        [("test_execute", "calls it by name only (find_references)")],
+        [("test_execute", "uses it by name only (find_references)")],
         "{text}"
     );
     assert!(result.open_ends.is_empty(), "{text}");
+}
+
+#[test]
+fn a_test_method_that_reads_a_field_uses_it_and_names_its_class() {
+    let app = "class App:\n    def __init__(self):\n        self.url_map = {}\n";
+    let tests = "from app.core import App\n\n\nclass TestRoutes:\n    def test_sort(self):\n        app = App()\n        assert app.url_map == {}\n";
+    let (_temp, workspace, conn) =
+        scanned(&[("src/app/core.py", app), ("tests/test_routes.py", tests)]);
+
+    let result = blast_radius_op(&workspace, &conn, Some("App.url_map"), None, 2, 20).unwrap();
+
+    assert_eq!(
+        reasons(&result),
+        [("TestRoutes::test_sort", "uses it (find_references)")],
+        "{}",
+        format_blast_radius(&result)
+    );
+}
+
+#[test]
+fn a_diff_names_the_class_of_a_test_that_only_the_callers_report_finds() {
+    let command = "class Command:\n    def execute(self):\n        return None\n";
+    let (_temp, workspace, conn) = changed_after_commit(
+        &[
+            ("src/app/command.py", command),
+            (
+                "tests/test_command.py",
+                "class TestCommand:\n    def test_execute(self, command):\n        assert command.execute() is None\n",
+            ),
+        ],
+        &[(
+            "src/app/command.py",
+            &command.replace("return None", "return 0"),
+        )],
+    );
+
+    let result = blast_radius_op(&workspace, &conn, None, None, 2, 20).unwrap();
+
+    assert_eq!(
+        reasons(&result),
+        [(
+            "TestCommand::test_execute",
+            "uses it by name only (find_references)"
+        )],
+        "{}",
+        format_blast_radius(&result)
+    );
 }
 
 const CLICK_CLI: &str = "import click\n\n\nclass AppGroup(click.Group):\n    def group(self):\n        return self\n\n\nclass FlaskGroup(AppGroup):\n    def __init__(self, create_app=None):\n        super().__init__()\n        self.create_app = create_app\n\n\n@click.command(\"run\")\ndef run_command(info):\n    return info\n\n\ncli = FlaskGroup()\n";
@@ -1668,17 +1715,14 @@ fn a_file_target_lists_the_tests_that_read_its_commands_classes_and_module_objec
     let text = format_blast_radius(&result);
     let rows = reasons(&result);
     for expected in [
-        (
-            "test_run_cert_path",
-            "calls `run_command` (find_references)",
-        ),
+        ("test_run_cert_path", "uses `run_command` (find_references)"),
         (
             "test_flaskgroup_app_context",
-            "calls `FlaskGroup` (find_references)",
+            "uses `FlaskGroup` (find_references)",
         ),
         (
             "test_help_echo_loading_error",
-            "calls `cli` (find_references)",
+            "uses `cli` (find_references)",
         ),
     ] {
         assert!(rows.contains(&expected), "{expected:?} missing\n{text}");
@@ -1706,14 +1750,14 @@ fn a_file_target_lists_a_test_that_the_callers_report_ties_outside_its_construct
     assert!(
         rows.contains(&(
             "test_app_runs_command",
-            "calls `run_command` (find_references)"
+            "uses `run_command` (find_references)"
         )),
         "{text}"
     );
     assert!(
         rows.contains(&(
             "tests/test_app.py",
-            "2 tests reach it only through a constructor"
+            "2 tests reach it through a constructor"
         )),
         "{text}"
     );
