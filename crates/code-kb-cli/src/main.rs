@@ -411,6 +411,8 @@ fn main() -> anyhow::Result<ExitCode> {
             } else {
                 serde_json::json!({})
             }
+        } else if event.eq_ignore_ascii_case("PreInvocation") && hooks::is_repeated_invocation() {
+            serde_json::json!({})
         } else if event.eq_ignore_ascii_case("PreInvocation") {
             serde_json::json!({
                 "injectSteps": [

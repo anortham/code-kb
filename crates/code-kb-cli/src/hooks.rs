@@ -33,6 +33,17 @@ pub fn record_session_start() {
     }));
 }
 
+/// Whether a `PreInvocation` payload on stdin is for a later model call of one user message.
+/// Antigravity runs that hook before every model call and keeps each injected step in the
+/// conversation, so only the first call of a message gets the routing text.
+pub fn is_repeated_invocation() -> bool {
+    catch_unwind(read_payload)
+        .ok()
+        .flatten()
+        .and_then(|payload| payload.get("invocationNum")?.as_u64())
+        .is_some_and(|number| number > 0)
+}
+
 /// Prints a block decision for a `Stop` or `SubagentStop` payload on stdin when a changed symbol
 /// still has sites outside the diff. It prints nothing otherwise, for any error, and, before it
 /// scans or reports, when a hook of the session already checked this diff or blocked on it.

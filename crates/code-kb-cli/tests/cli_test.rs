@@ -2196,6 +2196,27 @@ fn test_cli_hook_pre_invocation() {
 }
 
 #[test]
+fn test_cli_hook_pre_invocation_injects_only_before_the_first_model_call_of_a_message() {
+    let injects = |payload: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_code-kb"))
+            .args(["hook", "PreInvocation"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        value.get("injectSteps").is_some()
+    };
+
+    assert!(injects(r#"{"invocationNum":0,"initialNumSteps":9}"#));
+    assert!(!injects(r#"{"invocationNum":1,"initialNumSteps":14}"#));
+    assert!(injects("{}"));
+}
+
+#[test]
 fn test_agents_and_claude_md_sync_contract() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent().unwrap().parent().unwrap();

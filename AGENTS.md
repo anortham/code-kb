@@ -864,6 +864,8 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
 - Cross-platform agent hooks: `code-kb hook [SessionStart|SubagentStart|PreInvocation]` outputs agent routing instructions
   directly from the native binary without external runtime dependencies (Node.js, bash, python), formatting JSON
   natively for Claude Code/Cursor (`SessionStart`), Copilot, and Antigravity (`PreInvocation` injectSteps).
+  Antigravity runs `PreInvocation` before every model call and keeps each injected step in the conversation, so
+  the hook injects only when `invocationNum` is 0 (the first model call of a user message) or absent.
   `code-kb hook SessionStart` also records the session base, and `code-kb hook [Stop|SubagentStop]` runs the
   edit check from the hook JSON on stdin (Edit check bullet above).
 
