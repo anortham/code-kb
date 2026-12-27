@@ -1,9 +1,9 @@
 ---
 id: code-kb-lightweight-code-intelligence-engine-mcp-s
 title: "code-kb: Answer Accuracy, Bounded Output & Benchmark Rigor"
-status: active
+status: archived
 created: 2026-09-12T22:44:18.259Z
-updated: 2026-09-20T12:06:34.869Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - code-kb
   - mcp

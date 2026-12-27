@@ -1,9 +1,9 @@
 ---
 id: improve-retrieval-first-measure-task-savings-after
 title: Improve retrieval first, measure task savings afterward
-status: active
+status: archived
 created: 2026-09-26T23:16:22.894Z
-updated: 2026-09-27T14:42:48.280Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - project-direction
   - retrieval-quality

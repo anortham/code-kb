@@ -1,9 +1,9 @@
 ---
 id: catch-missed-changes-in-agent-edits
-title: Catch missed changes in agent edits
+title: "code-kb: maintenance only after the December benchmarks"
 status: active
 created: 2026-12-21T20:46:44.697Z
-updated: 2026-12-23T14:37:37.377Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - project-direction
   - change-verification
@@ -12,18 +12,16 @@ tags:
 
 ## Product direction
 
-An editing agent should learn what it missed, which consumer depends on the change and which test would check it. Keep the seven existing tools, CLI parity, explicit project_root, bounded SQLite reads, Windows support and all pinned languages. Julie owns syntax facts. code-kb owns evidence linking an edit to a consumer. Goldfish and Razorback remain independent. Preserve the proven-only Stop policy and CLI exits.
+Maintenance only. On 2026-12-27 the owner removed code-kb from every agent on this machine, because the benchmarks showed no meaningful gain in quality, time or tokens. Keep it working for the people who still use it: fix reported bugs and take needed julie-extract updates.
 
 ## Decisions
 
-The November navigation trial matched native acceptance and used more calls. Two local warning trials on feat/change-verification failed their gates. Keep those experiments closed. The independent diff selector on feat/test-selection also failed. See evals/test-selection/results.md on that branch. The best version reproduced 5 of 24 faults within three commands, made unsupported claims on three answers and did not save median elapsed time on real projects. Keep the released defaults, hooks and routing. No rollout was approved.
+- Do not continue feat/test-selection, feat/change-verification or docs/plans/2026-12-22-test-link-evidence.md. Their trials failed their gates.
+- Do not start new features, hooks or routing work to raise adoption.
+- Reopen the direction only when the owner asks. A new proposal states the largest possible saving, the pass mark and the stop date before any code.
 
-## Current research direction
+## Evidence
 
-Continue on feat/test-selection. Julie 3.15.0 is integrated on main and this branch. The closed 3.14 study found a failing name somewhere on 16 faults, including 11 without an executable recommendation. The diagnosis confirmed the failing methods. Eight lacked sufficient evidence linking the edit to the test and three had direct links but no detected Node runner. One of the eight also needs runner support.
-
-Prioritize proving the exact implementation and changed value while preserving the command threshold. The Python stub issue still reproduces on 3.15. The implementation plan is docs/plans/2026-12-22-test-link-evidence.md. Work on it has not started. See evals/test-selection/diagnosis/results.md and docs/plans/2026-12-21-change-verification.md.
-
-## Success criteria
-
-Keep the old trials closed. Require new exact top-three hits on fresh unseen projects with no lost baseline hits, wrong identities, unsupported claims or commands on unlinked controls. Verify real runner membership, relevant passing edits, fallback time, bounded costs and Windows behavior. A setup call alone cannot prove the affected behavior. Preserve release defaults pending a separate product decision.
+- Benchmark reports on the owner's machine: ~/.code-kb/reports/benchmark-2026-12-26, short-benchmark-2026-12-27, hard-benchmark-2026-12-27 and session-time-2026-12-27.
+- Agents spent about 1% of real session time on search. Answers already scored 96 to 99.9 out of 100 without code-kb.
+- Earlier verdict, 2026-11-16: maintenance mode. It was reopened on 2026-12-21, and the new trials failed as well.
