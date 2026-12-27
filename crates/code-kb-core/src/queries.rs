@@ -11010,7 +11010,7 @@ fn collect_walk(
                     name: path.clone(),
                     path,
                     line: 1,
-                    reason: format!("{count} tests reach it only through a constructor"),
+                    reason: format!("{count} tests reach it through a constructor"),
                 });
             } else if let Some(test) = tests.pop() {
                 other_tests.push(test);
@@ -11332,7 +11332,10 @@ pub(crate) fn enclosing_walk_test(
 
 /// Prefixes a test method with its class, as `TestRoutes::test_simple`, so the name selects the
 /// test the way pytest and most runners address it.
-fn qualify_test_methods(conn: &Connection, tests: &mut [TestTarget]) -> Result<(), QueryError> {
+pub(crate) fn qualify_test_methods(
+    conn: &Connection,
+    tests: &mut [TestTarget],
+) -> Result<(), QueryError> {
     let mut stmt = conn.prepare(
         "SELECT class.name FROM symbols t
          JOIN symbols class ON class.symbol_id = t.parent_symbol_id

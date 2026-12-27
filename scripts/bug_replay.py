@@ -51,7 +51,7 @@ LIMIT = 200
 MODES = ("symbol", "diff")
 WARNING_FIELD = "open_ends"
 DEPTH_FIELD = "tests_past_depth"
-COLLAPSED_FILE = "reach it only through a constructor"
+COLLAPSED_FILE = "reach it through a constructor"
 SEED_KINDS = ("function", "method", "constructor", "class", "struct")
 
 C_LIKE_MUTATIONS = [

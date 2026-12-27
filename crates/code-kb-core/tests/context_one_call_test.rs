@@ -303,14 +303,15 @@ class NonWsgiApplication:
             "tests/test_error_handler.py",
             r#"from application import WsgiApplication
 
-def test_user_error_handler():
-    app = WsgiApplication()
+class TestErrors:
+    def test_user_error_handler(self):
+        app = WsgiApplication()
 
-    @app.errorhandler(ValueError)
-    def handle_value_error(error):
-        return str(error)
+        @app.errorhandler(ValueError)
+        def handle_value_error(error):
+            return str(error)
 
-    app.test_client().get("/")
+        app.test_client().get("/")
 "#,
         ),
         (
@@ -351,7 +352,10 @@ def test_non_wsgi_error_handler():
     )
     .unwrap();
     assert_eq!(positive.likely_tests.len(), 1, "{positive:#?}");
-    assert_eq!(positive.likely_tests[0].name, "test_user_error_handler");
+    assert_eq!(
+        positive.likely_tests[0].name,
+        "TestErrors::test_user_error_handler"
+    );
     assert_eq!(positive.likely_tests[0].path, "tests/test_error_handler.py");
     assert!(
         positive.likely_tests[0]

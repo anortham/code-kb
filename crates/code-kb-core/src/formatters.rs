@@ -5755,7 +5755,7 @@ mod tests {
                 name: "tests/test_app.py".into(),
                 path: "tests/test_app.py".into(),
                 line: 1,
-                reason: "41 tests reach it only through a constructor".into(),
+                reason: "41 tests reach it through a constructor".into(),
             }],
             impacted_symbols: Vec::new(),
             likely_tests_truncated: false,
