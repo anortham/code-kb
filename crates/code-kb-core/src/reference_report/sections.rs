@@ -1521,7 +1521,7 @@ impl<'a> RustPaths<'a> {
 /// julie names such a row by its whole path (`a::b`) and records the last name (`b`) as the
 /// terminal name and the names before it as the namespace. A path of one name has no namespace,
 /// so only the signature tells `use b::*;` from `use b;`.
-fn is_glob(name: &str, terminal: &str, namespace: &[String], signature: &str) -> bool {
+pub(super) fn is_glob(name: &str, terminal: &str, namespace: &[String], signature: &str) -> bool {
     if namespace.is_empty() {
         name == terminal && signature.contains(&format!("{terminal}::*"))
     } else {
@@ -1531,7 +1531,7 @@ fn is_glob(name: &str, terminal: &str, namespace: &[String], signature: &str) ->
 
 /// The `[package]` name of the `Cargo.toml` in the package folder `package` (`/crates/core`, or
 /// the empty string for a package at the project root).
-fn cargo_package_name(root: &Path, package: &str) -> Option<String> {
+pub(super) fn cargo_package_name(root: &Path, package: &str) -> Option<String> {
     let manifest = root
         .join(package.trim_start_matches('/'))
         .join("Cargo.toml");

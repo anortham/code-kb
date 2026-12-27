@@ -379,6 +379,16 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
   a leading `crate`, `self`, or `super` names the caller's own package or a leading crate name names
   the package folder (`-` read as `_`), and every other segment is a file stem or folder below that
   package's `src/`; a call rooted at `std`, `core`, or `alloc` never matches.
+  For a use whose path is only module names, `reference_report/rust_modules.rs` then follows the
+  path the way Rust does: `crate`, `self`, `super`, the `use` rows of the file and its inline
+  modules, child files, `#[path]` attributes, glob imports, and the crates of the project. A path
+  that leads to the target's file, or to a re-export of it, is proven (`qualified path`); one that
+  leads to another file is excluded: ``relationships::extract` is in `src/css/relationships.rs` ``.
+  A sibling module with the same name is no proof. When the module does not show the name (a macro
+  can hold the `pub use`), the only definition below the module is proven and rules out no other;
+  with none or several the path decides nothing. A method with no owner is no item of a module, and
+  a path that ends in a type (`types::Html::infer()`) never reaches a free function.
+  The `blast_radius` walk drops a step when every such call of the caller leads to another file.
   A `super` call matches a method of an ancestor, and a `self`, `this`, `cls`, or `super` call
   matches only the nearest class in the chain that defines the name.
   A receiver chain (`a.b.f()`) starts at one of three roots: a typed value in the caller's scope;
@@ -854,6 +864,8 @@ schema exposes `workspace`, `workspace_id`, `repo_path`, or `root_dir`.**
 - Cross-platform agent hooks: `code-kb hook [SessionStart|SubagentStart|PreInvocation]` outputs agent routing instructions
   directly from the native binary without external runtime dependencies (Node.js, bash, python), formatting JSON
   natively for Claude Code/Cursor (`SessionStart`), Copilot, and Antigravity (`PreInvocation` injectSteps).
+  Antigravity runs `PreInvocation` before every model call and keeps each injected step in the conversation, so
+  the hook injects only when `invocationNum` is 0 (the first model call of a user message) or absent.
   `code-kb hook SessionStart` also records the session base, and `code-kb hook [Stop|SubagentStop]` runs the
   edit check from the hook JSON on stdin (Edit check bullet above).
 

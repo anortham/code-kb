@@ -96,8 +96,9 @@ codex plugin add code-kb@code-kb
 ```bash
 agy plugin install https://github.com/anortham/code-kb
 ```
-The plugin registers the MCP server and a `PreInvocation` hook. Antigravity has no
-`SessionStart` hook, so routing directives arrive per turn through `injectSteps`.
+The plugin registers the MCP server and a `PreInvocation` hook. Antigravity runs that hook before
+every model call, so the routing directives arrive through `injectSteps` only before the first
+model call of each user message.
 
 ### Grok CLI
 

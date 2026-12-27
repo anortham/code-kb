@@ -5718,7 +5718,7 @@ fn pending_receiver_chain_requires_full_for_frontier(
 /// path before the last `/src/`; a leading `crate`, `self`, or `super` names the caller's own
 /// package, a leading crate name names the package folder with `-` read as `_`, and every other
 /// segment must be a file stem or folder below that `src/`. A call rooted at `std`, `core`, or
-/// `alloc` never matches.
+/// `alloc` never matches, and a path of module names never reaches a method.
 fn rust_path_rule(target: &str, ns: &str) -> String {
     let target_path = format!("('/' || replace({target}.path, '\\', '/'))");
     let caller_path = "('/' || replace(p.path, '\\', '/'))";
@@ -5731,6 +5731,8 @@ fn rust_path_rule(target: &str, ns: &str) -> String {
     format!(
         "s_from.language = 'rust'
         AND {target}.language = 'rust'
+        AND ({target}.kind != 'method'
+             OR EXISTS (SELECT 1 FROM {ns} seg WHERE seg.value != lower(seg.value)))
         AND EXISTS (
             SELECT 1
             FROM json_each(json_array(replace({target_path}, '/src/', char(1)))) marked
@@ -10140,6 +10142,7 @@ impl CallerWalk {
         let root = index_root(conn);
         let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn, &root);
         let mut includes = crate::reference_report::include_reach::IncludeSteps::new(conn, &root);
+        let mut modules = crate::reference_report::rust_modules::ModuleSteps::new(conn, &root);
         while self.depth < bound && !self.frontier.is_empty() {
             let frontier = std::mem::take(&mut self.frontier);
             let needs_full = pending_receiver_chain_requires_full_for_frontier(conn, &frontier);
@@ -10177,7 +10180,9 @@ impl CallerWalk {
                 let Some(caller) = step.caller else {
                     continue;
                 };
-                if !overloads.keeps(&caller, &step.origin) || !includes.keeps(&caller, &step.origin)
+                if !overloads.keeps(&caller, &step.origin)
+                    || !includes.keeps(&caller, &step.origin)
+                    || !modules.keeps(&caller, &step.origin)
                 {
                     continue;
                 }
@@ -10230,6 +10235,7 @@ impl CallerWalk {
             let mut overloads = crate::reference_report::overloads::OverloadSteps::new(conn, &root);
             let mut includes =
                 crate::reference_report::include_reach::IncludeSteps::new(conn, &root);
+            let mut modules = crate::reference_report::rust_modules::ModuleSteps::new(conn, &root);
             for step in level_callers(
                 &mut stmt,
                 MAX_BLAST_DEPTH + 1,
@@ -10240,6 +10246,7 @@ impl CallerWalk {
                     caller != step.origin
                         && overloads.keeps(&caller, &step.origin)
                         && includes.keeps(&caller, &step.origin)
+                        && modules.keeps(&caller, &step.origin)
                 }) {
                     self.called.insert(step.origin);
                 }

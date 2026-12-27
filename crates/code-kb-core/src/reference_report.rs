@@ -31,6 +31,7 @@ mod loaded_files;
 pub(crate) mod overloads;
 mod plain_values;
 mod receiver_types;
+pub(crate) mod rust_modules;
 mod sections;
 mod type_names;
 pub(crate) mod variant_names;
@@ -1987,6 +1988,7 @@ struct Accounting<'a> {
     receivers: receiver_types::ReceiverCaches,
     loads: loaded_files::LoadCaches,
     includes: include_reach::IncludeCaches,
+    modules: rust_modules::ModuleCaches,
 }
 
 impl<'a> Accounting<'a> {
@@ -2024,6 +2026,7 @@ impl<'a> Accounting<'a> {
             receivers: receiver_types::ReceiverCaches::default(),
             loads: loaded_files::LoadCaches::default(),
             includes: include_reach::IncludeCaches::default(),
+            modules: rust_modules::ModuleCaches::default(),
         }
     }
 
@@ -2651,7 +2654,8 @@ impl<'a> Accounting<'a> {
                 .then_with(|| a.path.cmp(&b.path))
                 .then_with(|| a.line.cmp(&b.line))
         });
-        let (claims, judged) = self.claims(spec, &rows, &order, cannot_see)?;
+        let (mut claims, judged) = self.claims(spec, &rows, &order, cannot_see)?;
+        self.drop_unfounded_module_claims(&rows, spec, &mut claims)?;
         let mut group = definitions
             .iter()
             .filter(|d| group_ids.contains(d.symbol_id.as_str()))
@@ -2767,6 +2771,7 @@ impl<'a> Accounting<'a> {
                             && other.is_python_class_annotation_without_value()
                         || other.writes_attribute_of(absent_field_owner.as_deref())
                         || self.include_excludes(row, other)?
+                        || self.module_path_undecided(row, other)?
                     {
                         kept.push(index);
                         continue;
@@ -3572,6 +3577,9 @@ impl<'a> Accounting<'a> {
             )));
         }
         if let Some(verdict) = self.include_reach_verdict(row, spec)? {
+            return Ok(Some(verdict));
+        }
+        if let Some(verdict) = self.rust_module_verdict(row, spec)? {
             return Ok(Some(verdict));
         }
         if let Some(verdict) = self.csharp_qualified_constructor(row, target)? {
@@ -4803,6 +4811,7 @@ impl<'a> Accounting<'a> {
                     && (other.is_python_class_annotation_without_value()
                         || other.writes_attribute_of(absent_field_owner.as_deref()))
                 || self.load_excludes(row, other)?
+                || self.module_path_excludes(row, other)?
             {
                 continue;
             }
