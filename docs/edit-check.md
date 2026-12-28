@@ -1,6 +1,6 @@
 # Edit check
 
-`check_edit` (CLI `code-kb check`) compares the working tree with a base revision after you edit. It lists the symbols whose shape changed and every site of each that your diff did not reach. The `Stop` and `SubagentStop` hooks run the same check. This file holds every rule; `CLAUDE.md` and `AGENTS.md` hold the summary. Change this file with the code.
+`check_edit` (CLI `code-kb check`) compares the working tree with a base revision after you edit. It lists the symbols whose shape changed and every site of each that your diff did not reach. The `Stop` and `SubagentStop` hooks run the same check. This file holds every rule; `docs/invariants/edit-check.md` holds the summary. Change this file with the code.
 
 The code is `edit_check.rs` and `edit_check/` in `code-kb-core` (`edit_check_op` in `ops.rs`, `format_edit_check` and `format_stop_reason` in `formatters.rs`) and `hooks.rs` in `code-kb-cli`.
 

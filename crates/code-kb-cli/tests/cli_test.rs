@@ -2226,6 +2226,39 @@ fn test_agents_and_claude_md_sync_contract() {
         agents, claude,
         "AGENTS.md and CLAUDE.md must be byte-for-byte identical"
     );
+    assert!(
+        agents.len() <= CODEX_PROJECT_DOC_LIMIT_BYTES,
+        "AGENTS.md is {} bytes; Codex drops everything after {CODEX_PROJECT_DOC_LIMIT_BYTES}. \
+         Move detail to docs/invariants/.",
+        agents.len()
+    );
+}
+
+const CODEX_PROJECT_DOC_LIMIT_BYTES: usize = 32 * 1024;
+
+#[test]
+fn test_agents_md_links_every_invariant_file() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap().parent().unwrap();
+    let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    for entry in std::fs::read_dir(root.join("docs/invariants")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(
+            agents.contains(&format!("](docs/invariants/{name})")),
+            "AGENTS.md does not link docs/invariants/{name}"
+        );
+    }
+}
+
+#[test]
+fn test_cargo_runs_keep_telemetry_out_of_the_home_directory() {
+    let telemetry = code_kb_core::get_global_telemetry_dir();
+    for home in ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
+        assert_ne!(telemetry, std::path::Path::new(&home).join(".code-kb"));
+    }
 }
 
 #[test]
@@ -2925,6 +2958,7 @@ fn test_guidance_names_no_removed_mcp_tool_outside_a_removal_note() {
         "scripts",
         "docs/site",
         "docs/decisions",
+        "docs/invariants",
         "docs/toolkit-assessment.md",
     ] {
         collect_guidance_files(&root.join(entry), &mut files);

@@ -1,6 +1,6 @@
 # Reach sections
 
-The callers report (`find_references` for callers, CLI `refs`) adds these sections after it labels the sites. This file holds every rule of each section; `CLAUDE.md` and `AGENTS.md` hold the summary. Change this file with the code.
+The callers report (`find_references` for callers, CLI `refs`) adds these sections after it labels the sites. This file holds every rule of each section; `docs/invariants/callers-report.md` holds the summary. Change this file with the code.
 
 `reach_sections` in `reference_report/sections.rs` adds up to six sections
 after the sites are labeled. They print after the site groups and before the text-only lines,

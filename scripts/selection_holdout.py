@@ -112,9 +112,10 @@ def observe_live(binary, root, probe, record):
         [binary, "--root", root, "blast-radius", "--tests-only"],
         cwd=root, text=True, encoding="utf8", timeout=60,
     )
-    with subprocess.Popen(
+    with tempfile.TemporaryDirectory() as telemetry, subprocess.Popen(
         [binary, "serve", "--root", root], cwd=root, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, text=True, encoding="utf8",
+        env=dict(os.environ, CODE_KB_TELEMETRY_DIR=telemetry),
     ) as child:
         def request(number, method, params):
             packet = dict(jsonrpc="2.0", id=number, method=method, params=params)
@@ -143,6 +144,7 @@ def observe_live(binary, root, probe, record):
                     ], timeout=10)))
         finally:
             child.kill()
+            child.wait()
 
 
 def verify_release(path, version):
