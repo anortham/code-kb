@@ -1,10 +1,21 @@
+import os
 import unittest
+from unittest import mock
 
+import selection_holdout
 from selection_audit import paired_summary
 from selection_evidence import check_inventory, check_selection, probes, project_files, runner_command
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_live_probe_server_gets_an_isolated_telemetry_folder(self):
+        with (mock.patch.object(selection_holdout.subprocess, "check_output", return_value=""),
+              mock.patch.object(selection_holdout.subprocess, "Popen", side_effect=OSError) as server,
+              mock.patch.dict(os.environ, {"CODE_KB_TELEMETRY_DIR": "real-home"})):
+            with self.assertRaises(OSError):
+                selection_holdout.observe_live("code-kb", ".", None, {})
+        self.assertNotEqual(server.call_args.kwargs["env"]["CODE_KB_TELEMETRY_DIR"], "real-home")
+
     def test_exact_selection_rejects_missing_duplicate_and_unrelated_tests(self):
         probe = next(probes())
         expected = sorted(probe.affected)

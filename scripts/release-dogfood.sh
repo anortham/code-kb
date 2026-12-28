@@ -34,6 +34,7 @@ CODE_KB_VER="$(target/release/code-kb --version | awk '{print $2}')"
 JULIE_VER="$(.tools/julie-extract --version | awk '{print $2}')"
 
 mkdir -p "${OUT}"
+export CODE_KB_TELEMETRY_DIR="${OUT}/telemetry"
 EVIDENCE="${OUT_ROOT}/evidence.json"
 python3 "${REPO_ROOT}/scripts/release_evidence.py" start-dogfood \
   --repo "${REPO_ROOT}" --extractor "${REPO_ROOT}/.tools/julie-extract" \
@@ -65,6 +66,7 @@ run_session() {
     codex) (cd "${wt}" && codex exec -c 'mcp_servers.code-kb.default_tools_approval_mode="approve"' \
       -c "mcp_servers.code-kb.command=\"${REPO_ROOT}/target/release/code-kb\"" \
       -c 'mcp_servers.code-kb.args=["serve"]' -c 'mcp_servers.code-kb.enabled=true' \
+      -c "mcp_servers.code-kb.env.CODE_KB_TELEMETRY_DIR=\"${CODE_KB_TELEMETRY_DIR}\"" \
       --skip-git-repo-check -s workspace-write -o "${OUT}/codex.md" - <"${prompt}" >"${OUT}/codex.log" 2>&1) & ;;
   esac
 }
